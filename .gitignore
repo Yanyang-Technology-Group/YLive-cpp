@@ -1,0 +1,23 @@
+# 构建与发布产物
+/build/
+/build-*/
+/dist/
+
+# 运行期数据
+/hls/
+/logs/
+/livego.yaml
+
+# 外部引擎二进制与本地运行脚本
+/libs/
+/YLive-windows.zip
+/run.sh
+/ziGI2lxz
+/屏幕截图_*.png
+
+# 编辑器与系统文件
+/.idea/
+/.vscode/
+*.user
+*.swp
+.DS_Store
