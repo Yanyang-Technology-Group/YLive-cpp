@@ -1,0 +1,36 @@
+name: Issue & PR welcome
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened, reopened]
+permissions:
+  issues: write
+  pull-requests: write
+concurrency:
+  group: welcome-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  welcome:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Welcome new issue
+        if: github.event_name == 'issues'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({ ...context.issue, body: [
+              "感谢你填写问题反馈！🧡",
+              "",
+              "我们会根据复现步骤和脱敏日志排查。请勿公开推流码、IP 或服务器密钥；后续进展会更新在这里。"
+            ].join("\n") });
+      - name: Welcome new pull request
+        if: github.event_name == 'pull_request_target'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({ ...context.issue, body: [
+              "感谢你为 Y Live 贡献代码！🧡",
+              "",
+              "维护者会检查构建和改动。涉及界面请附上截图；涉及操作请说明验证方法。"
+            ].join("\n") });

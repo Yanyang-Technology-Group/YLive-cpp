@@ -6,10 +6,13 @@
 # 运行期数据
 /hls/
 /logs/
-/livego.yaml
+/mediamtx.yml
 
 # 外部引擎二进制与本地运行脚本
 /libs/
+/AppDir/
+/*.AppImage
+/ylive-config.json
 /YLive-windows.zip
 /run.sh
 /ziGI2lxz

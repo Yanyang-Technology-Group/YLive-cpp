@@ -1,0 +1,22 @@
+name: "✨ 功能建议"
+description: "告诉我们你希望 Y Live 如何改进"
+title: "[建议] "
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: 你遇到了什么不便？
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: 你期待怎样的解决方式？
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充说明
+    validations:
+      required: false

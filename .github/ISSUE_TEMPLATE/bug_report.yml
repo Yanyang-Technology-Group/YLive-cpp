@@ -1,0 +1,36 @@
+name: "🐛 问题反馈"
+description: "帮助我们一起修好 Y Live"
+title: "[问题] "
+body:
+  - type: markdown
+    attributes:
+      value: "请搜索已有 Issue，并删除日志中的推流码、IP、服务器地址等隐私信息。"
+  - type: dropdown
+    id: system
+    attributes:
+      label: 操作系统
+      options: ["Windows 10/11", "macOS", "Debian Linux", "Arch Linux", "其他 Linux"]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Y Live 版本
+      placeholder: "例如：v2.0.0"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 如何复现
+      description: 按顺序说明操作步骤、预期结果和实际结果。
+      placeholder: "1. 打开 Y Live\n2. ...\n预期：...\n实际：..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志与截图
+      description: 删除推流码、IP、服务器地址和个人信息后附上。
+    validations:
+      required: false

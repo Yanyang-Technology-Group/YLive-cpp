@@ -1,0 +1,45 @@
+name: Build & test
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 'Windows · MSVC', runner: windows-2022, qt: '6.8.3', arch: win64_msvc2022_64, container: '' }
+          - { name: 'macOS · Apple Silicon', runner: macos-14, qt: '6.8.3', arch: clang_64, container: '' }
+          - { name: 'Debian 12', runner: ubuntu-22.04, qt: '6.4.*', arch: '', container: 'debian:12' }
+          - { name: 'Arch Linux', runner: ubuntu-24.04, qt: '', arch: '', container: 'archlinux:base-devel' }
+    container: ${{ matrix.container != '' && fromJSON(format('{"image":"{0}"}', matrix.container)) || null }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        if: runner.os != 'Linux'
+        with:
+          version: ${{ matrix.qt }}
+          host: ${{ runner.os == 'macOS' && 'mac' || runner.os == 'Windows' && 'windows' || 'linux' }}
+          target: desktop
+          arch: ${{ matrix.arch }}
+          cache: true
+      - name: Install Linux build tools
+        if: matrix.name == 'Debian 12'
+        run: apt-get update && apt-get install -y cmake ninja-build g++ qt6-base-dev
+      - name: Install Arch Linux build tools
+        if: matrix.name == 'Arch Linux'
+        run: pacman -Syu --noconfirm cmake ninja gcc qt6-base
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

@@ -1,20 +1,18 @@
 #pragma once
-#include <QObject>
 #include <QFile>
+#include <QObject>
 #include <QTextStream>
-#include <QDateTime>
-
-class LogManager : public QObject {
+class LogManager final : public QObject {
     Q_OBJECT
 public:
-    explicit LogManager(const QString &logDir = "./logs", QObject *parent = nullptr);
-    ~LogManager();
-    void log(const QString &msg);
-
+    explicit LogManager(const QString &logDir, QObject *parent = nullptr);
+    ~LogManager() override;
+    QString logDirectory() const { return directory_; }
+    QString currentLogFile() const { return file_.fileName(); }
+    void log(const QString &message);
+    void flush();
 signals:
-    void logEmitted(const QString &timestamp, const QString &msg);
-
+    void logEmitted(const QString &timestamp, const QString &message);
 private:
-    QFile logFile;
-    QTextStream logStream;
+    QString directory_; QFile file_; QTextStream stream_;
 };

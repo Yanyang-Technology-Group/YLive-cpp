@@ -1,37 +1,36 @@
 cmake_minimum_required(VERSION 3.16)
-project(YLive-cpp VERSION 1.0.1 LANGUAGES CXX)
-
+project(YLive-cpp VERSION 2.0.0 LANGUAGES CXX)
+set(YLIVE_RELEASE_VERSION 2.0.0 CACHE STRING "Version embedded in the application")
+if(NOT YLIVE_RELEASE_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+([.-][A-Za-z0-9.-]+)?$")
+    message(FATAL_ERROR "YLIVE_RELEASE_VERSION must use semantic versioning")
+endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
-option(YLIVE_STATIC_QT "Link static Qt platform plugins" OFF)
-
-find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
-find_path(HTTPLIB_INCLUDE_DIR httplib.h REQUIRED)
-
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Network)
+include(CTest)
 add_executable(YLive-cpp
-    src/main.cpp
-    src/mainwindow.cpp
-    src/mainwindow.h
-    src/config.h
-    src/processmanager.cpp
-    src/processmanager.h
-    src/httpserver.cpp
-    src/httpserver.h
-    src/logmanager.cpp
-    src/logmanager.h
+    src/main.cpp src/mainwindow.cpp src/mainwindow.h
+    src/config.cpp src/config.h
+    src/processmanager.cpp src/processmanager.h
+    src/logmanager.cpp src/logmanager.h
 )
-
-target_include_directories(YLive-cpp PRIVATE ${HTTPLIB_INCLUDE_DIR})
 target_link_libraries(YLive-cpp PRIVATE Qt6::Widgets Qt6::Network)
-
-if(YLIVE_STATIC_QT)
-    qt_import_plugins(YLive-cpp INCLUDE Qt6::QXcbIntegrationPlugin)
+target_compile_definitions(YLive-cpp PRIVATE YLIVE_VERSION="${YLIVE_RELEASE_VERSION}")
+if(MSVC)
+    target_compile_options(YLive-cpp PRIVATE /W4 /permissive-)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(YLive-cpp PRIVATE -Wall -Wextra -Wpedantic)
 endif()
-
-# cpp-httplib will detect OpenSSL automatically; no manual define needed
-
-# Windows: set app icon via .rc file
+if(BUILD_TESTING)
+    add_executable(ylive-config-tests tests/config_test.cpp src/config.cpp src/config.h)
+    target_link_libraries(ylive-config-tests PRIVATE Qt6::Core Qt6::Gui)
+    target_include_directories(ylive-config-tests PRIVATE src)
+    add_test(NAME ylive-config COMMAND ylive-config-tests)
+endif()
 if(WIN32)
-    target_sources(YLive-cpp PRIVATE ${CMAKE_SOURCE_DIR}/resources/app.rc)
+    target_sources(YLive-cpp PRIVATE resources/app.rc)
+elseif(APPLE)
+    set_target_properties(YLive-cpp PROPERTIES MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_GUI_IDENTIFIER "studio.yanyang.ylive")
 endif()
