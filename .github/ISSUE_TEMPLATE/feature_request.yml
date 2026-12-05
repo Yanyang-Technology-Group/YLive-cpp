@@ -1,5 +1,5 @@
 name: "✨ 功能建议"
-description: "告诉我们你希望 Y Live 如何改进"
+description: "告诉我们你希望 YLive 如何改进"
 title: "[建议] "
 body:
   - type: textarea

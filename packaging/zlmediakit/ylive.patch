@@ -1,0 +1,96 @@
+--- a/server/main.cpp
++++ b/server/main.cpp
+@@ -25,6 +25,7 @@
+ #include "Http/WebSocketSession.h"
+ #include "Rtp/RtpServer.h"
+ #include "WebApi.h"
++#include "YLive.h"
+ #include "WebHook.h"
+ 
+ #if defined(ENABLE_WEBRTC)
+@@ -358,6 +359,8 @@
+         // http[s]服务器  [AUTO-TRANSLATED:5bbc8735]
+         // http[s] server
+         auto httpSrv = std::make_shared<TcpServer>();
++        auto whepSrv = std::make_shared<TcpServer>();
++        auto apiSrv = std::make_shared<TcpServer>();
+         auto httpsSrv = std::make_shared<TcpServer>();
+ 
+ #if defined(ENABLE_RTPPROXY)
+@@ -417,7 +420,7 @@
+ 
+         installWebApi();
+         InfoL << "已启动http api 接口";
+-        installWebHook();
++        YLive::install();
+         InfoL << "已启动http hook 接口";
+ 
+         try {
+@@ -438,6 +441,18 @@
+             // http服务器，端口默认80  [AUTO-TRANSLATED:8899e852]
+             // http server, default port 80
+             if (httpPort) { httpSrv->start<HttpSession>(httpPort, listen_ip); }
++            if (auto port = YLive::port("ylive.webRtcPort")) {
++#if defined(ENABLE_WEBRTC)
++                whepSrv->start<HttpSession>(port, listen_ip);
++                if (rtmpPort) {
++                    rtspSrv->start<RtspSession>(0, "127.0.0.1");
++                    std::cout << "YLIVE_RTC_RELAY_PORT " << rtspSrv->getPort() << '\n' << std::flush;
++                }
++#else
++                throw std::runtime_error("YLive requires a WebRTC-enabled build of ZLMediaKit");
++#endif
++            }
++            if (auto port = YLive::port("ylive.apiPort")) { apiSrv->start<HttpSession>(port, "127.0.0.1"); }
+             // https服务器，端口默认443  [AUTO-TRANSLATED:24999616]
+             // https server, default port 443
+             if (httpsPort) { httpsSrv->start<HttpsSession>(httpsPort, listen_ip); }
+@@ -488,6 +503,7 @@
+ 
+         // 设置退出信号处理函数  [AUTO-TRANSLATED:4f047770]
+         // set exit signal handler
++        std::cout << "YLIVE_READY\n" << std::flush;
+         static semaphore sem;
+         signal(SIGINT, [](int) {
+             InfoL << "SIGINT:exit";
+--- a/src/Http/HttpSession.cpp
++++ b/src/Http/HttpSession.cpp
+@@ -107,6 +107,38 @@
+     _origin = _parser["Origin"];
+ 
+     urlDecode(_parser);
++    const auto local_port = get_local_port();
++    const uint16_t api_port = mINI::Instance()["ylive.apiPort"];
++    const uint16_t whep_port = mINI::Instance()["ylive.webRtcPort"];
++    const uint16_t hls_port = mINI::Instance()["http.port"];
++    const std::string &path = _parser.url();
++    const std::string &method = _parser.method();
++    bool allowed = false;
++    if (local_port == api_port) {
++        allowed = method == "GET" && (path == "/index/api/getMediaList" || path == "/index/api/getMediaInfo" || path == "/index/api/version");
++    } else if (local_port == whep_port) {
++        if ((method == "POST" || method == "OPTIONS") && path == "/index/api/whep") {
++            auto query = _parser.getUrlArgs();
++            const std::string app = mINI::Instance()["ylive.app"];
++            const std::string key = mINI::Instance()["ylive.key"];
++            allowed = query["app"] == app && (query["stream"] == key + "-rtc" || query["stream"] == key + "-sub-rtc");
++        } else {
++            allowed = (method == "GET" && path == "/player.html") ||
++                      (method == "DELETE" && path == "/index/api/delete_webrtc");
++        }
++    } else if (local_port == hls_port && (method == "GET" || method == "HEAD" || method == "OPTIONS")) {
++        const std::string app = mINI::Instance()["ylive.app"];
++        const std::string key = mINI::Instance()["ylive.key"];
++        const auto prefix = "/" + app + "/" + key;
++        allowed = (start_with(path, prefix + "/") || start_with(path, prefix + "-sub/")) &&
++                  path.find("..") == std::string::npos &&
++                  path.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-/.") == std::string::npos &&
++                  (end_with(path, ".m3u8") || end_with(path, ".ts"));
++    }
++    if (!allowed || !_parser["Upgrade"].empty()) {
++        sendResponse(404, true);
++        return 0;
++    }
+     auto &cmd = _parser.method();
+     auto it = s_func_map.find(cmd);
+     if (it == s_func_map.end()) {

@@ -30,7 +30,7 @@ jobs:
         with:
           script: |
             await github.rest.issues.createComment({ ...context.issue, body: [
-              "感谢你为 Y Live 贡献代码！🧡",
+              "感谢你为 YLive 贡献代码！🧡",
               "",
               "维护者会检查构建和改动。涉及界面请附上截图；涉及操作请说明验证方法。"
             ].join("\n") });

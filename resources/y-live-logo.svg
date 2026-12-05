@@ -1,7 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <defs><linearGradient id="coral" x2="1" y2="1"><stop stop-color="#f49375"/><stop offset="1" stop-color="#dc4f3a"/></linearGradient></defs>
-  <circle cx="128" cy="128" r="120" fill="#202127"/>
-  <circle cx="128" cy="128" r="105" fill="url(#coral)"/>
-  <path d="M76 71 127 120l53-49M128 117v70h58" fill="none" stroke="#fffaf5" stroke-width="17" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="128" cy="121" r="8" fill="#fffaf5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="front" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#4398e4"/>
+      <stop offset="1" stop-color="#2357a8"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" x2="1">
+      <stop stop-color="#8bdcff"/>
+      <stop offset="1" stop-color="#5ba3ed"/>
+    </linearGradient>
+  </defs>
+  <path fill="#17366a" d="M24 56 48 34h145l39 28v130l-35 33H53l-29-27z"/>
+  <path fill="url(#edge)" d="M24 56 48 34h145l39 28-32 13H52z"/>
+  <path fill="#1b4c98" d="m200 75 32-13v130l-35 33 3-28z"/>
+  <path fill="url(#front)" d="M24 56h158l18 19v122l-17 15H44l-20-14z"/>
+  <path fill="none" stroke="#d8f5ff" stroke-opacity=".46" stroke-width="3" d="M37 68h140l11 11v112"/>
+  <path fill="#f4fbff" d="M49 93h23l19 30 20-30h24l-33 48v34H80v-34z"/>
+  <path fill="#f4fbff" d="M119 132h21v24h33v19h-54z"/>
+  <path fill="#a9e6ff" d="M119 184h31v5h-31zm38 0h16v5h-16z"/>
 </svg>

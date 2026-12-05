@@ -4,6 +4,8 @@
 #include <QList>
 #include <QMainWindow>
 #include <QPointer>
+#include <array>
+#include "portreservations.h"
 #include "config.h"
 #include "logmanager.h"
 #include "processmanager.h"
@@ -15,13 +17,12 @@ class QComboBox;
 class QFrame;
 class QLabel;
 class QLineEdit;
-class QNetworkAccessManager;
 class QPlainTextEdit;
 class QPushButton;
 class QScrollArea;
 class QSpinBox;
 class QStackedWidget;
-class QTabWidget;
+class QListWidget;
 class QTimer;
 class QVBoxLayout;
 
@@ -34,6 +35,7 @@ public:
     const Config &configuration() const { return cfg; }
     void showWorkspace();
     bool smokeTest(const QString &screenshots);
+    bool mediaSmokeTest();
 
 protected:
     bool eventFilter(QObject *object, QEvent *event) override;
@@ -56,7 +58,7 @@ private:
     QWidget *makeFileSettings();
     QScrollArea *scrollPage(QVBoxLayout *&layout);
     QFrame *card(const QString &title, const QString &subtitle, QVBoxLayout *&layout);
-    QWidget *heading(const QString &section, const QString &title, const QString &subtitle);
+    QWidget *heading(const QString &title, const QString &subtitle);
     QLabel *label(const QString &text, const QString &name = {});
     QPushButton *button(const QString &text, const QString &kind = {});
     QLineEdit *line(const QString &value = {}, const QString &placeholder = {});
@@ -66,7 +68,8 @@ private:
     void applyTheme(bool dark);
     void setTheme(bool dark);
     void updateThemeSelection();
-    void animateArrival(bool wholeWindow);
+    void updateNavigationIcons();
+    void animateArrival(bool wholeWindow, int direction = 1);
     void stopArrival();
     void updateWindowChrome();
     void toggleMaximized();
@@ -74,13 +77,15 @@ private:
     void applyConfiguration();
     void refreshSubtitlePreview();
     void checkDependencies();
+    bool refreshPortReservations();
+    QString reserveConfiguredPorts();
     bool writeMediaConfig();
-    void pollMediaApi();
     void startRtmp();
     void stopRtmp();
-    void getStreamKey();
+    void changeStreamKey(bool generate);
     void startTranscode();
     void stopTranscode();
+    void startRtcRelay(bool captions);
     void startFrp();
     void stopFrp();
     void browseFrpConfig();
@@ -90,9 +95,8 @@ private:
     void copyToClipboard(const QString &text, const QString &label);
     void updateUrls();
     bool importConfig(const QString &path);
-    bool exportConfig(const QString &path) const;
-    QString configJson() const;
-    bool readConfigJson(const QByteArray &bytes, Config *candidate, QString *error) const;
+    bool exportConfig(const QString &path, QString *error) const;
+    bool readConfigJson(const QByteArray &bytes, Config *candidate, QByteArray *frpContent, QString *error) const;
     void appendLog(const QString &timestamp, const QString &message);
     void processCrashed(ProcessManager::Kind kind, const QString &details);
     void updateStatus();
@@ -100,11 +104,11 @@ private:
     Config cfg;
     LogManager *logMgr = nullptr;
     ProcessManager *procMgr = nullptr;
-    QNetworkAccessManager *network = nullptr;
     QFrame *shell = nullptr;
     QWidget *titleBar = nullptr, *navBar = nullptr, *footer = nullptr;
     QStackedWidget *pages = nullptr;
-    QTabWidget *settingsTabs = nullptr;
+    QStackedWidget *settingsPages = nullptr;
+    QListWidget *settingsNavigation = nullptr;
     QPlainTextEdit *logArea = nullptr, *captionTextEdit = nullptr;
     QLabel *serverStatus = nullptr, *obsStatus = nullptr, *footerStatus = nullptr;
     QLabel *footerNotice = nullptr, *previewText = nullptr, *fontName = nullptr;
@@ -112,8 +116,22 @@ private:
     QLineEdit *pushAddress = nullptr, *playbackPushAddress = nullptr, *streamKeyField = nullptr;
     QLineEdit *hlsAddress = nullptr, *webRtcAddress = nullptr;
     QLineEdit *streamNameEdit = nullptr, *frpPathEdit = nullptr;
-    QSpinBox *rtmpPortEdit = nullptr, *hlsPortEdit = nullptr, *apiPortEdit = nullptr;
-    QSpinBox *webRtcPortEdit = nullptr, *icePortEdit = nullptr;
+    struct PortField {
+        int Config::*setting;
+        bool Config::*enabled;
+        PortTransport transport = PortTransport::Tcp;
+        QLineEdit *input = nullptr;
+        QLabel *status = nullptr;
+        QCheckBox *toggle = nullptr;
+    };
+    std::array<PortField, 5> portFields{{{&Config::rtmpPort, &Config::rtmpEnabled},
+        {&Config::hlsPort, &Config::hlsEnabled}, {&Config::apiPort, &Config::apiEnabled},
+        {&Config::webRtcPort, &Config::webRtcEnabled}, {&Config::icePort, &Config::webRtcEnabled, PortTransport::Udp}}};
+    PortReservations portReservations;
+    QTimer *portCheckTimer = nullptr;
+    QPushButton *applyPorts = nullptr;
+    unsigned portCheckRevision = 0;
+    bool closing = false;
     QSpinBox *fontSizeEdit = nullptr, *bitrateEdit = nullptr;
     QPushButton *startButton = nullptr, *transcodeButton = nullptr, *maximizeButton = nullptr;
     QPushButton *frpStartButton = nullptr, *frpStopButton = nullptr;
@@ -121,9 +139,10 @@ private:
     QComboBox *presetCombo = nullptr, *playbackSource = nullptr;
     QCheckBox *shadowBox = nullptr, *motionBox = nullptr;
     QHash<int, QPushButton *> navigation;
-    QTimer *apiTimer = nullptr, *noticeTimer = nullptr;
+    QTimer *noticeTimer = nullptr;
     QPointer<QAbstractAnimation> arrival;
     QList<QPointer<QWidget>> animatedWidgets;
-    bool engineRunning = false, obsConnected = false, transcoding = false;
+    bool engineStarting = false, engineRunning = false, obsConnected = false, transcoding = false;
+    quint16 rtcRelayPort = 0;
     bool previousCrash = false, showingCrashNotice = false;
 };

@@ -9,17 +9,25 @@
 #include <QStandardPaths>
 #include <QUuid>
 
+bool Config::isValidStreamKey(const QString &key) {
+    static const QRegularExpression pattern("\\A[A-Za-z0-9_-]{6,64}\\z");
+    return pattern.match(key).hasMatch();
+}
+
 QString Config::validate() const {
-    QSet<int> ports;
-    for (int port : {rtmpPort, hlsPort, apiPort, webRtcPort, icePort}) {
+    QSet<int> activePorts;
+    const std::pair<int, bool> ports[]{{rtmpPort, rtmpEnabled}, {hlsPort, hlsEnabled}, {apiPort, apiEnabled},
+        {webRtcPort, webRtcEnabled}, {icePort, webRtcEnabled}};
+    for (const auto &[port, enabled] : ports) {
         if (port < 1024 || port > 65535) return QStringLiteral("端口须为 1024–65535。");
-        if (ports.contains(port)) return QStringLiteral("各项服务请使用不同的端口。");
-        ports.insert(port);
+        if (!enabled) continue;
+        if (activePorts.contains(port)) return QStringLiteral("已启用的服务请使用不同的端口。");
+        activePorts.insert(port);
     }
     if (!QRegularExpression("^[A-Za-z0-9_-]{1,48}$").match(streamName).hasMatch())
         return QStringLiteral("直播名称须为 1–48 位英文字母、数字、下划线或短横线。");
-    if (!QRegularExpression("^[a-f0-9]{32}$").match(streamKey).hasMatch())
-        return QStringLiteral("推流码无效，请重新生成。");
+    if (!isValidStreamKey(streamKey))
+        return QStringLiteral("推流码须为 6–64 位英文字母、数字、下划线或短横线。");
     if (fontSize < 12 || fontSize > 96 || !QColor(fontColor).isValid())
         return QStringLiteral("字幕字号或颜色无效。");
     if (subtitleText.size() > 4096)
@@ -37,9 +45,13 @@ void Config::load() {
     apiPort = s.value("ports/api", apiPort).toInt();
     webRtcPort = s.value("ports/webrtc", webRtcPort).toInt();
     icePort = s.value("ports/ice", icePort).toInt();
+    rtmpEnabled = s.value("protocols/rtmp", true).toBool();
+    hlsEnabled = s.value("protocols/hls", true).toBool();
+    webRtcEnabled = s.value("protocols/webrtc", true).toBool();
+    apiEnabled = s.value("protocols/api", true).toBool();
     streamName = s.value("stream/name", streamName).toString();
     streamKey = s.value("stream/key").toString();
-    if (!QRegularExpression("^[a-f0-9]{32}$").match(streamKey).hasMatch())
+    if (!isValidStreamKey(streamKey))
         streamKey = QUuid::createUuid().toString(QUuid::Id128);
     subtitleText = s.value("subtitle/text", subtitleText).toString();
     fontPath = s.value("subtitle/font", AppPaths::asset("fonts/SourceHanSansCN-Bold.otf")).toString();
@@ -64,10 +76,13 @@ void Config::save() const {
     s.setValue("subtitle/color", fontColor); s.setValue("subtitle/shadow", shadowEnabled);
     s.setValue("encoding/bitrate", videoBitrate); s.setValue("encoding/preset", encoderPreset);
     s.setValue("appearance/dark", darkTheme); s.setValue("appearance/animations", animations);
+    s.setValue("protocols/rtmp", rtmpEnabled); s.setValue("protocols/hls", hlsEnabled);
+    s.setValue("protocols/webrtc", webRtcEnabled); s.setValue("protocols/api", apiEnabled);
     s.setValue("frp/config", frpConfigPath);
 }
 QString AppPaths::data() {
-    const auto path = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    auto path = qApp->property("yliveDataDirectory").toString();
+    if (path.isEmpty()) path = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(path);
     return path;
 }
@@ -98,21 +113,19 @@ QString AppPaths::executable(const QString &name, const QString &bundleDirectory
     return {};
 #endif
 }
-QByteArray mediaMtxConfig(const Config &c) {
+QByteArray mediaServerConfig(const Config &c, const QString &webRoot, const QString &apiSecret) {
     return QString(
-        "logLevel: info\nlogDestinations: [stdout]\n"
-        "api: true\napiAddress: 127.0.0.1:%1\n"
-        "rtsp: false\nrtmp: true\nrtmpAddress: :%2\n"
-        "hls: true\nhlsAddress: :%3\nhlsVariant: mpegts\nhlsAlwaysRemux: true\n"
-        "webrtc: true\nwebrtcAddress: :%4\nwebrtcLocalUDPAddress: :%5\n"
-        "srt: false\n"
-        "authInternalUsers:\n"
-        "  - user: any\n    permissions:\n      - action: publish\n        path: '%6'\n"
-        "      - action: read\n        path: '%6'\n      - action: read\n        path: '%7'\n"
-        "  - user: any\n    ips: ['127.0.0.1', '::1']\n    permissions:\n"
-        "      - action: api\n      - action: publish\n        path: '%7'\n"
-        "paths:\n  '%6':\n    source: publisher\n    overridePublisher: false\n"
-        "  '%7':\n    source: publisher\n    overridePublisher: false\n")
-        .arg(c.apiPort).arg(c.rtmpPort).arg(c.hlsPort).arg(c.webRtcPort).arg(c.icePort)
-        .arg(c.sourcePath(), c.outputPath()).toUtf8();
+        "[ylive]\napp=%1\nkey=%2\napiPort=%3\nwebRtcPort=%4\n"
+        "[api]\nsecret=%5\napiDebug=0\n"
+        "[general]\nlisten_ip=::\nenableVhost=0\n"
+        "[rtmp]\nport=%6\nsslport=0\n"
+        "[http]\nport=%7\nsslport=0\nrootPath=%8\ndirMenu=0\nallow_ip_range=\n"
+        "[rtc]\nport=%9\ntcpPort=0\nsignalingPort=0\nsignalingSslPort=0\nicePort=0\niceTcpPort=0\nenableTurn=0\n"
+        "[rtsp]\nport=0\nsslport=0\n[srt]\nport=0\n[shell]\nport=0\n[rtp_proxy]\nport=0\n"
+        "[protocol]\nenable_hls=%10\nhls_save_path=%8\nenable_hls_fmp4=0\nhls_demand=0\n"
+        "enable_rtsp=%11\nenable_rtmp=1\nenable_ts=0\nenable_fmp4=0\nenable_mp4=0\n")
+        .arg(c.streamName, c.streamKey).arg(c.apiEnabled ? c.apiPort : 0)
+        .arg(c.webRtcEnabled ? c.webRtcPort : 0).arg(apiSecret)
+        .arg(c.rtmpEnabled ? c.rtmpPort : 0).arg(c.hlsEnabled ? c.hlsPort : 0).arg(webRoot)
+        .arg(c.webRtcEnabled ? c.icePort : 0).arg(int(c.hlsEnabled)).arg(int(c.webRtcEnabled)).toUtf8();
 }

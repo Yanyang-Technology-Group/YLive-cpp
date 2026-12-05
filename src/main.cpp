@@ -6,14 +6,11 @@
 #include <QFontDatabase>
 #include <QLockFile>
 #include <QPainter>
-#include <QPainterPath>
-#include <QRadialGradient>
 #include <QScreen>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
-#include <cmath>
 #include <memory>
 #include "mainwindow.h"
 #include "uitheme.h"
@@ -31,11 +28,11 @@ void qtLogHandler(QtMsgType type, const QMessageLogContext &, const QString &mes
 
 class Splash final : public QWidget {
 public:
-    static constexpr int duration = 1630;
+    static constexpr int duration = 860;
     explicit Splash(bool dark) : QWidget(nullptr, Qt::SplashScreen | Qt::FramelessWindowHint),
         colors(Ui::theme(dark)), mark(Ui::logo().pixmap(QSize(91, 91), devicePixelRatioF())) {
         setAttribute(Qt::WA_TranslucentBackground);
-        resize(300, 280);
+        resize(300, 242);
         if (auto *screen = QGuiApplication::primaryScreen()) move(screen->availableGeometry().center() - rect().center());
         frame.setTimerType(Qt::PreciseTimer);
         frame.setInterval(16);
@@ -46,69 +43,38 @@ public:
 protected:
     void mousePressEvent(QMouseEvent *) override {}
     void paintEvent(QPaintEvent *) override {
-        const auto progress = [now = time.elapsed()](int a, int b) { return qBound<qreal>(0., (now - a) / qreal(b - a), 1.); };
-        const auto eased = [](qreal t, QEasingCurve::Type curve) { return QEasingCurve(curve).valueForProgress(t); };
-        const qreal enter = eased(progress(0, 235), QEasingCurve::OutCubic);
-        const qreal fade = 1 - progress(1440, duration);
-        constexpr qreal center = 150, logoY = 105, ground = 180, pi = 3.141592653589793;
+        const auto progress = [now = time.elapsed()](int a, int b) {
+            return qBound(0., double(now - a) / (b - a), 1.);
+        };
+        const qreal entering = QEasingCurve(QEasingCurve::OutBack).valueForProgress(progress(0, 475));
+        const qreal leaving = QEasingCurve(QEasingCurve::InCubic).valueForProgress(progress(640, duration));
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         p.setRenderHint(QPainter::SmoothPixmapTransform);
-        p.setOpacity(enter * fade);
+        p.setOpacity(progress(0, 180) * (1 - leaving));
+        p.translate(150, 120 + 18 * (1 - entering) - 9 * leaving);
+        p.rotate(-5 * (1 - entering));
+        const qreal scale = .92 + .08 * entering;
+        p.scale(scale, scale);
+        QLinearGradient surface(-132, -99, 132, 102);
+        surface.setColorAt(0, colors.window);
+        surface.setColorAt(1, colors.heroStart);
         p.setPen(QPen(colors.border, 1));
-        p.setBrush(colors.window);
-        p.drawRoundedRect(QRectF(17, 12, 266, 249), 33, 33);
-        QRadialGradient halo(QPointF(center, logoY), 98);
-        halo.setColorAt(0, colors.tint);
-        halo.setColorAt(1, Qt::transparent);
-        p.setPen(Qt::NoPen);
-        p.setBrush(halo);
-        p.drawEllipse(QPointF(center, logoY), 98, 87);
-        p.drawPixmap(QPointF(center - 45.5, logoY - 45.5 - 6 * (1 - enter)), mark);
+        p.setBrush(surface);
+        p.drawRoundedRect(QRectF(-133, -99, 266, 198), 22, 22);
+        p.drawPixmap(QPointF(-45.5, -72), mark);
         p.setPen(colors.text);
-        QFont font = p.font(); font.setPixelSize(24); font.setBold(true); p.setFont(font);
-        p.drawText(QRectF(25, 186, 250, 31), Qt::AlignCenter, QStringLiteral("Y Live"));
-        font.setPixelSize(11); font.setBold(false); font.setLetterSpacing(QFont::AbsoluteSpacing, 2.);
-        p.setFont(font); p.setPen(colors.muted);
-        p.drawText(QRectF(25, 218, 250, 19), Qt::AlignCenter, QStringLiteral("LIVE WORKSPACE"));
-
-        const auto orbit = [](qreal t) {
-            const qreal angle = 2 * pi * (t + .25);
-            return QPointF(center + std::cos(angle) * 59, logoY + std::sin(angle) * 51);
-        };
-        const qreal revolution = eased(progress(130, 990), QEasingCurve::InOutSine);
-        const qreal fall = eased(progress(990, 1220), QEasingCurve::InQuad);
-        const qreal hit = progress(1220, 1570);
-        if (hit > 0) {
-            for (int i = 0; i < 2; ++i) {
-                qreal ripple = qBound<qreal>(0., (hit - .18 * i) / (1 - .18 * i), 1.);
-                if (ripple <= 0.) continue;
-                ripple = eased(ripple, QEasingCurve::OutCubic);
-                QColor water("#58a7f4"); water.setAlphaF((1 - ripple) * .7 * fade);
-                p.setPen(QPen(water, 1.5)); p.setBrush(Qt::NoBrush);
-                p.drawEllipse(QPointF(center, ground), 4. + ripple * 40, 1.5 + ripple * 7);
-            }
-        }
-        if (hit < .57) {
-            QPointF point = orbit(revolution) + QPointF(0, 17 * fall);
-            point.ry() -= 7 * std::sin(hit / .57 * pi);
-            p.setOpacity(enter * fade * (1 - hit / .57));
-            for (int i = 3; i >= 1 && fall == 0; --i) {
-                if (revolution < .012 * i) continue;
-                QColor trail("#58a7f4"); trail.setAlpha(100 - 22 * i);
-                p.setPen(Qt::NoPen); p.setBrush(trail);
-                p.drawEllipse(orbit(revolution - .012 * i), 4. - i * .7, 4. - i * .7);
-            }
-            const qreal squash = std::sin(qBound<qreal>(0., hit * 3., 1.) * pi);
-            p.save(); p.translate(point);
-            p.scale(1 - .14 * fall + .57 * squash, 1 + .23 * fall - .58 * squash);
-            QPainterPath drop;
-            drop.moveTo(0, -10); drop.cubicTo(3, -3, 7.6, 0, 7.6, 5);
-            drop.cubicTo(7.6, 14, -7.6, 14, -7.6, 5); drop.cubicTo(-7.6, 0, -3, -3, 0, -10);
-            p.setPen(Qt::NoPen); p.setBrush(QColor("#53a6ef")); p.drawPath(drop);
-            p.setBrush(QColor(255, 255, 255, 160)); p.drawEllipse(QPointF(-2.2, 2.5), 1.7, 2.4);
-            p.restore();
-        }
+        QFont font = p.font();
+        font.setPixelSize(27);
+        font.setBold(true);
+        p.setFont(font);
+        p.drawText(QRectF(-112, 26, 224, 38), Qt::AlignCenter, QStringLiteral("YLive"));
+        const qreal sweep = QEasingCurve(QEasingCurve::OutCubic).valueForProgress(progress(110, 640));
+        p.setPen(Qt::NoPen);
+        p.setBrush(colors.border);
+        p.drawRoundedRect(QRectF(-35, 75, 70, 4), 2, 2);
+        p.setBrush(colors.blue);
+        p.drawRoundedRect(QRectF(-35, 75, 70 * sweep, 4), 2, 2);
     }
 private:
     Ui::Theme colors;
@@ -122,7 +88,7 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     QApplication::setOrganizationName("YanYangStudio");
     QApplication::setApplicationName("YLive");
-    QApplication::setApplicationDisplayName(QStringLiteral("Y Live"));
+    QApplication::setApplicationDisplayName(QStringLiteral("YLive"));
     QApplication::setApplicationVersion(YLIVE_VERSION);
     QApplication::setStyle("Fusion");
     QApplication::setWindowIcon(Ui::logo());
@@ -144,7 +110,8 @@ int main(int argc, char *argv[]) {
             app.setFont(font);
         }
     }
-    const bool smoke = app.arguments().contains("--smoke-test");
+    const bool mediaSmoke = app.arguments().contains("--media-smoke-test");
+    const bool smoke = mediaSmoke || app.arguments().contains("--smoke-test");
     const bool skipSplash = smoke || app.arguments().contains("--no-splash");
     std::unique_ptr<QTemporaryDir> temporarySettings;
     if (smoke) {
@@ -153,6 +120,7 @@ int main(int argc, char *argv[]) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temporarySettings->path());
         QStandardPaths::setTestModeEnabled(true);
+        app.setProperty("yliveDataDirectory", temporarySettings->filePath("data"));
         if (Ui::logo().isNull()) return 3;
     }
 
@@ -185,7 +153,7 @@ int main(int argc, char *argv[]) {
     if (smoke) QTimer::singleShot(750, &app, [&] {
         const int index = app.arguments().indexOf("--screenshots");
         const QString folder = index >= 0 ? app.arguments().value(index + 1) : QString();
-        app.exit(window.smokeTest(folder) ? 0 : 4);
+        app.exit((mediaSmoke ? window.mediaSmokeTest() : window.smokeTest(folder)) ? 0 : 4);
     });
     const int result = app.exec();
     qInstallMessageHandler(nullptr);

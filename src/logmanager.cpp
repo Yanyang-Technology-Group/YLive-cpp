@@ -11,7 +11,7 @@ LogManager::LogManager(const QString &directory, QObject *parent)
     file_.setFileName(dir.filePath("ylive-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz") + ".log"));
     if (file_.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
         stream_.setDevice(&file_);
-        log(QStringLiteral("──────────────── Y Live 启动 ────────────────"));
+        log(QStringLiteral("──────────────── YLive 启动 ────────────────"));
     }
 }
 LogManager::~LogManager() { flush(); file_.close(); }

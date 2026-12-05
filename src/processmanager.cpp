@@ -30,19 +30,22 @@ ProcessManager::~ProcessManager() {
         slot.process->kill(); slot.process->waitForFinished(2000);
     }
 }
-bool ProcessManager::start(Kind kind, const QString &exe, const QStringList &args, const QString &dir) {
+bool ProcessManager::start(Kind kind, const QString &exe, const QStringList &args, const QString &dir,
+                           const QProcessEnvironment &environment) {
     if (active(kind)) return false;
     if (exe.isEmpty()) { emit error(kind, QStringLiteral("未找到可执行文件，请安装引擎或将其加入 PATH。")); return false; }
     auto &s = slots_[kind]; s.pending.clear(); s.stopping = false;
-    s.process->setWorkingDirectory(dir); s.process->start(exe, args); return true;
+    s.process->setWorkingDirectory(dir);
+    s.process->setProcessEnvironment(environment);
+    s.process->start(exe, args);
+    return true;
 }
 void ProcessManager::stop(Kind kind) {
     auto &s = slots_[kind];
     if (!active(kind) || s.stopping) return;
     s.stopping = true;
     auto *p = s.process;
-    if (kind == Transcoder && p->state() == QProcess::Running) p->write("q\n");
-    else p->terminate();
+    p->terminate();
     // Cancel the timer on exit so it cannot kill a later restart.
     auto *timer = new QTimer(p); timer->setSingleShot(true);
     connect(p, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), timer, &QObject::deleteLater);

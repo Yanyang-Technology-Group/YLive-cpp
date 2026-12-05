@@ -31,10 +31,10 @@ jobs:
     steps:
       - name: Install Debian build tools
         if: matrix.name == 'Debian 12'
-        run: apt-get update && apt-get install -y ca-certificates curl git cmake ninja-build g++ qt6-base-dev ffmpeg
+        run: apt-get update && apt-get install -y ca-certificates curl git cmake ninja-build g++ qt6-base-dev qt6-wayland libssl-dev lsof pkg-config python3 gstreamer1.0-tools libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-rtsp gstreamer1.0-libav
       - name: Install Arch Linux build tools
         if: matrix.name == 'Arch Linux'
-        run: pacman -Syu --noconfirm --needed ca-certificates curl git cmake ninja gcc qt6-base qt6-wayland vulkan-headers ffmpeg
+        run: pacman -Syu --noconfirm --needed ca-certificates curl git cmake ninja gcc qt6-base qt6-wayland vulkan-headers openssl lsof pkgconf python gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-rtsp-server gst-libav
       - uses: actions/checkout@v4
       - name: Set up MSVC environment
         if: runner.os == 'Windows'

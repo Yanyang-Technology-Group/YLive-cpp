@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "gstreamer.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -11,23 +12,24 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QGraphicsDropShadowEffect>
-#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
-#include <QNetworkAccessManager>
 #include <QNetworkInterface>
-#include <QNetworkReply>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QStandardPaths>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStyle>
 #include <QTimer>
 #include <QUuid>
+#include <QUrlQuery>
+#include <QCryptographicHash>
 
 namespace {
 QString localAddress() {
@@ -41,8 +43,10 @@ QString localAddress() {
 
 QString processName(ProcessManager::Kind kind) {
     switch (kind) {
-    case ProcessManager::Engine: return "MediaMTX";
-    case ProcessManager::Transcoder: return "FFmpeg";
+    case ProcessManager::Engine: return "ZLMediaKit";
+    case ProcessManager::Transcoder: return "GStreamer";
+    case ProcessManager::RtcSource: return QStringLiteral("GStreamer · WebRTC");
+    case ProcessManager::RtcCaptions: return QStringLiteral("GStreamer · WebRTC 字幕");
     case ProcessManager::Tunnel: return "FRP";
     default: return QStringLiteral("子进程");
     }
@@ -67,35 +71,60 @@ MainWindow::MainWindow(bool crashed, QWidget *parent)
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowSystemMenuHint |
                    Qt::WindowMinMaxButtonsHint | Qt::WindowCloseButtonHint);
     setAttribute(Qt::WA_TranslucentBackground);
-    setMinimumSize(740, 550);
-    resize(1024, 680);
-    setWindowTitle(QStringLiteral("Y Live"));
+    setMinimumSize(880, 550);
+    resize(1020, 648);
+    setWindowTitle(QStringLiteral("YLive"));
     cfg.load();
     logMgr = new LogManager(AppPaths::data() + "/logs", this);
     procMgr = new ProcessManager(this);
-    network = new QNetworkAccessManager(this);
-    apiTimer = new QTimer(this);
-    apiTimer->setInterval(1800);
-    connect(apiTimer, &QTimer::timeout, this, &MainWindow::pollMediaApi);
     connect(logMgr, &LogManager::logEmitted, this, &MainWindow::appendLog);
     connect(procMgr, &ProcessManager::output, this, [this](ProcessManager::Kind kind, const QString &line) {
+        if (kind == ProcessManager::Engine && line.startsWith("YLIVE_RTC_RELAY_PORT ")) {
+            if (engineStarting) rtcRelayPort = line.section(' ', 1, 1).toUShort();
+            return;
+        }
+        if (kind == ProcessManager::Engine && line == "YLIVE_READY") {
+            if (engineStarting) {
+                engineStarting = false;
+                engineRunning = true;
+                updateStatus();
+            }
+            return;
+        }
+        if (kind == ProcessManager::Engine && engineRunning &&
+            (line == "YLIVE_SOURCE_ONLINE" || line == "YLIVE_SOURCE_OFFLINE")) {
+            obsConnected = line == "YLIVE_SOURCE_ONLINE";
+            if (obsConnected) {
+                startRtcRelay(false);
+            } else {
+                procMgr->stop(ProcessManager::RtcSource);
+                stopTranscode();
+            }
+            updateStatus();
+            logMgr->log(obsConnected ? QStringLiteral("OBS 已开始推流。") : QStringLiteral("OBS 已停止推流。"));
+            return;
+        }
+        if (kind == ProcessManager::Engine && engineRunning && transcoding && line == "YLIVE_CAPTIONS_ONLINE") {
+            startRtcRelay(true);
+            return;
+        }
         logMgr->log(QStringLiteral("[%1] %2").arg(processName(kind), clean(line, cfg.streamKey)));
-    });
-    connect(procMgr, &ProcessManager::started, this, [this](ProcessManager::Kind kind) {
-        if (kind == ProcessManager::Engine && engineRunning) apiTimer->start();
     });
     connect(procMgr, &ProcessManager::error, this, &MainWindow::processCrashed);
     connect(procMgr, &ProcessManager::stopped, this, [this](ProcessManager::Kind kind, int code) {
         if (kind == ProcessManager::Engine) {
-            engineRunning = obsConnected = false;
-            apiTimer->stop();
+            engineStarting = engineRunning = obsConnected = false;
+            rtcRelayPort = 0;
+            procMgr->stop(ProcessManager::RtcSource);
             stopTranscode();
         } else if (kind == ProcessManager::Transcoder) {
             transcoding = false;
+            procMgr->stop(ProcessManager::RtcCaptions);
         } else if (kind == ProcessManager::Tunnel) {
             frpStartButton->setEnabled(true);
             frpStopButton->setEnabled(false);
         }
+        if (kind == ProcessManager::Engine) refreshPortReservations();
         updateStatus();
         logMgr->log(QStringLiteral("[%1] 进程结束，状态码 %2").arg(processName(kind)).arg(code));
     });
@@ -105,12 +134,14 @@ MainWindow::MainWindow(bool crashed, QWidget *parent)
     updateStatus();
     updateUrls();
     checkDependencies();
-    logMgr->log(QStringLiteral("Y Live 已启动。"));
+    logMgr->log(QStringLiteral("YLive 已启动。"));
 }
 
 MainWindow::~MainWindow() { stopArrival(); logMgr->flush(); }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+    closing = true;
+    portReservations.retain({});
     cfg.save();
     stopTranscode();
     stopRtmp();
@@ -121,11 +152,15 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 
 void MainWindow::applyConfiguration() {
     streamNameEdit->setText(cfg.streamName);
-    rtmpPortEdit->setValue(cfg.rtmpPort);
-    hlsPortEdit->setValue(cfg.hlsPort);
-    apiPortEdit->setValue(cfg.apiPort);
-    webRtcPortEdit->setValue(cfg.webRtcPort);
-    icePortEdit->setValue(cfg.icePort);
+    for (const auto &field : portFields) {
+        const QSignalBlocker blocked(field.input);
+        field.input->setText(QString::number(cfg.*field.setting));
+        if (field.toggle) {
+            const QSignalBlocker toggleBlocker(field.toggle);
+            field.toggle->setChecked(cfg.*field.enabled);
+        }
+    }
+    refreshPortReservations();
     bitrateEdit->setValue(cfg.videoBitrate);
     presetCombo->setCurrentText(cfg.encoderPreset);
     frpPathEdit->setText(cfg.frpConfigPath);
@@ -141,12 +176,12 @@ void MainWindow::applyConfiguration() {
 }
 
 void MainWindow::updateStatus() {
-    badge(serverStatus, engineRunning ? QStringLiteral("服务已启动") : QStringLiteral("服务未启动"), engineRunning ? "ok" : "");
-    const QString obs = transcoding ? QStringLiteral("字幕转码中") : obsConnected ? QStringLiteral("OBS 推流中") : QStringLiteral("等待 OBS");
+    badge(serverStatus, engineRunning ? QStringLiteral("服务已启动") : engineStarting ? QStringLiteral("正在启动") : QStringLiteral("服务未启动"), engineRunning ? "ok" : "");
+    const QString obs = !cfg.rtmpEnabled ? QStringLiteral("RTMP 已关闭") : transcoding ? QStringLiteral("字幕转码中") : obsConnected ? QStringLiteral("OBS 推流中") : QStringLiteral("等待 OBS");
     badge(obsStatus, obs, obsConnected ? "ok" : "");
     footerStatus->setText(engineRunning ? QStringLiteral("●  直播服务运行中") : QStringLiteral("○  直播服务待命"));
-    startButton->setText(engineRunning ? QStringLiteral("停止直播服务") : QStringLiteral("启动直播服务"));
-    startButton->setEnabled(engineRunning || !procMgr->active(ProcessManager::Engine));
+    startButton->setText((engineRunning || engineStarting) ? QStringLiteral("停止直播服务") : QStringLiteral("启动直播服务"));
+    startButton->setEnabled(engineStarting || engineRunning || !procMgr->active(ProcessManager::Engine));
     transcodeButton->setText(transcoding ? QStringLiteral("停止字幕转码") : QStringLiteral("启动字幕转码"));
     transcodeButton->setEnabled(transcoding || (obsConnected && !procMgr->active(ProcessManager::Transcoder)));
 }
@@ -173,21 +208,23 @@ void MainWindow::appendLog(const QString &timestamp, const QString &message) {
 }
 
 void MainWindow::checkDependencies() {
-    const bool media = !AppPaths::executable("mediamtx", "libs/mediamtx").isEmpty();
-    const bool ffmpeg = !AppPaths::executable("ffmpeg", "libs/ffmpeg").isEmpty();
+    const bool media = !AppPaths::executable("MediaServer", "libs/zlmediakit").isEmpty();
+    const bool encoder = !GStreamer::executable().isEmpty();
     const bool frp = !AppPaths::executable("frpc", "libs/frp").isEmpty();
     badge(engineHealth, media ? QStringLiteral("就绪") : QStringLiteral("未安装"), media ? "ok" : "warn");
-    badge(encoderHealth, ffmpeg ? QStringLiteral("就绪") : QStringLiteral("未安装"), ffmpeg ? "ok" : "warn");
-    badge(tunnelHealth, frp ? QStringLiteral("就绪") : QStringLiteral("可选"), frp ? "ok" : "");
-    logMgr->log(QStringLiteral("组件检查：MediaMTX %1，FFmpeg %2，FRP %3。").arg(
-        media ? QStringLiteral("就绪") : QStringLiteral("未找到"), ffmpeg ? QStringLiteral("就绪") : QStringLiteral("未找到"),
+    badge(encoderHealth, encoder ? QStringLiteral("就绪") : QStringLiteral("未安装"), encoder ? "ok" : "warn");
+    badge(tunnelHealth, frp ? QStringLiteral("就绪") : QStringLiteral("未安装"), frp ? "ok" : "warn");
+    logMgr->log(QStringLiteral("组件检查：ZLMediaKit %1，GStreamer %2，FRP %3。").arg(
+        media ? QStringLiteral("就绪") : QStringLiteral("未找到"), encoder ? QStringLiteral("就绪") : QStringLiteral("未找到"),
         frp ? QStringLiteral("就绪") : QStringLiteral("未找到")));
 }
 
 bool MainWindow::writeMediaConfig() {
-    QDir().mkpath(AppPaths::data() + "/runtime");
-    QSaveFile file(AppPaths::data() + "/runtime/mediamtx.yml");
-    const auto data = mediaMtxConfig(cfg);
+    const auto runtime = AppPaths::data() + "/runtime";
+    const auto webRoot = runtime + "/hls";
+    if (!QDir().mkpath(webRoot)) return false;
+    QSaveFile file(runtime + "/zlmediakit.ini");
+    const auto data = mediaServerConfig(cfg, webRoot, QUuid::createUuid().toString(QUuid::Id128));
     if (file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit()) return true;
     logMgr->log(file.errorString());
     return false;
@@ -197,112 +234,111 @@ void MainWindow::startRtmp() {
     if (procMgr->active(ProcessManager::Engine)) return;
     const QString error = cfg.validate();
     if (!error.isEmpty()) { QMessageBox::warning(this, QStringLiteral("请检查直播设置"), error); return; }
-    const QString exe = AppPaths::executable("mediamtx", "libs/mediamtx");
+    if (!cfg.rtmpEnabled && !cfg.hlsEnabled && !cfg.webRtcEnabled && !cfg.apiEnabled) {
+        showNotice(QStringLiteral("请在设置中启用至少一项服务"));
+        return;
+    }
+    const QString exe = AppPaths::executable("MediaServer", "libs/zlmediakit");
     if (exe.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("找不到 MediaMTX"), QStringLiteral("请将 MediaMTX 放入 libs/mediamtx，或添加到系统 PATH。"));
+        QMessageBox::warning(this, QStringLiteral("找不到 ZLMediaKit"), QStringLiteral("请检查软件包中的 libs/zlmediakit 目录。"));
+        return;
+    }
+    const QString occupied = reserveConfiguredPorts();
+    if (!occupied.isEmpty()) {
+        refreshPortReservations();
+        QMessageBox::warning(this, QStringLiteral("直播端口不可用"), occupied);
         return;
     }
     if (!writeMediaConfig()) {
-        QMessageBox::warning(this, QStringLiteral("无法启动服务"), QStringLiteral("无法保存 MediaMTX 配置。详见运行日志。"));
+        QMessageBox::warning(this, QStringLiteral("无法启动服务"), QStringLiteral("无法保存 ZLMediaKit 配置。详见运行日志。"));
         return;
     }
-    engineRunning = true;
+    portReservations.retain({});
     obsConnected = false;
-    if (!procMgr->start(ProcessManager::Engine, exe, {AppPaths::data() + "/runtime/mediamtx.yml"}, QFileInfo(exe).absolutePath()))
-        engineRunning = false;
+    rtcRelayPort = 0;
+    const QString runtime = AppPaths::data() + "/runtime";
+    engineStarting = procMgr->start(ProcessManager::Engine, exe, {"-c", runtime + "/zlmediakit.ini", "-l", "2", "-t", "2", "--log-dir", AppPaths::data() + "/logs/zlmediakit"}, runtime);
+    refreshPortReservations();
     updateStatus();
 }
 
 void MainWindow::stopRtmp() {
-    engineRunning = obsConnected = false;
-    apiTimer->stop();
+    engineStarting = engineRunning = obsConnected = false;
+    procMgr->stop(ProcessManager::RtcSource);
     stopTranscode();
     procMgr->stop(ProcessManager::Engine);
     updateStatus();
 }
 
-void MainWindow::pollMediaApi() {
-    if (!engineRunning || !network->findChildren<QNetworkReply *>().isEmpty()) return;
-    const QUrl url(QString("http://127.0.0.1:%1/v3/paths/list").arg(cfg.apiPort));
-    QNetworkRequest request(url);
-    request.setTransferTimeout(2500);
-    auto *reply = network->get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
-        reply->deleteLater();
-        if (!engineRunning || reply->error() != QNetworkReply::NoError) return;
-        const auto payload = QJsonDocument::fromJson(reply->readAll());
-        bool active = false;
-        for (const auto &item : payload.object().value("items").toArray()) {
-            const auto path = item.toObject();
-            if (path.value("name").toString() == cfg.sourcePath()) { active = path.value("ready").toBool(); break; }
-        }
-        if (active == obsConnected) return;
-        obsConnected = active;
-        updateStatus();
-        logMgr->log(active ? QStringLiteral("OBS 已开始推流。") : QStringLiteral("OBS 已停止推流。"));
-    });
-}
-
-void MainWindow::getStreamKey() {
+void MainWindow::changeStreamKey(bool generate) {
     if (procMgr->active(ProcessManager::Engine)) {
-        QMessageBox::information(this, QStringLiteral("服务正在运行"), QStringLiteral("请先停止直播服务，再生成新推流码。"));
+        QMessageBox::information(this, QStringLiteral("服务正在运行"), QStringLiteral("请先停止直播服务，再修改推流码。"));
         return;
     }
-    if (QMessageBox::question(this, QStringLiteral("更换推流码"), QStringLiteral("新推流码会使旧码失效。需要在 OBS 中更新推流码。继续吗？")) != QMessageBox::Yes)
-        return;
-    cfg.streamKey = QUuid::createUuid().toString(QUuid::Id128);
+    QString key;
+    if (generate) {
+        if (QMessageBox::question(this, QStringLiteral("更换推流码"),
+                QStringLiteral("新推流码会使旧码失效。需要在 OBS 中更新推流码。继续吗？")) != QMessageBox::Yes)
+            return;
+        key = QUuid::createUuid().toString(QUuid::Id128);
+    } else {
+        QInputDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("自定义推流码"));
+        dialog.setLabelText(QStringLiteral("输入 6–64 位英文字母、数字、下划线或短横线。保存后请同步更新 OBS。"));
+        dialog.setTextEchoMode(QLineEdit::PasswordEchoOnEdit);
+        dialog.setTextValue(cfg.streamKey);
+        dialog.setOkButtonText(QStringLiteral("保存推流码"));
+        dialog.setCancelButtonText(QStringLiteral("取消"));
+        while (dialog.exec() == QDialog::Accepted) {
+            key = dialog.textValue();
+            if (Config::isValidStreamKey(key)) break;
+            QMessageBox::warning(&dialog, QStringLiteral("推流码无效"), dialog.labelText());
+            key.clear();
+        }
+    }
+    if (key.isEmpty() || key == cfg.streamKey) return;
+    cfg.streamKey = key;
     cfg.save();
     updateUrls();
-    showNotice(QStringLiteral("已生成新推流码，请更新 OBS"));
+    showNotice(QStringLiteral("推流码已更新，请同步更新 OBS"));
 }
 
 void MainWindow::startTranscode() {
     if (!engineRunning || !obsConnected || procMgr->active(ProcessManager::Transcoder)) return;
-    const QString ffmpeg = AppPaths::executable("ffmpeg", "libs/ffmpeg");
-    if (ffmpeg.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("找不到 FFmpeg"), QStringLiteral("请将 FFmpeg 放入 libs/ffmpeg，或添加到系统 PATH。"));
+    const QString gst = GStreamer::executable();
+    if (gst.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("找不到 GStreamer"), QStringLiteral("请检查软件包中的 libs/gstreamer 目录。"));
         return;
     }
-    if (!QFileInfo(cfg.fontPath).isFile()) {
-        QMessageBox::warning(this, QStringLiteral("请选择字体"), QStringLiteral("字幕转码需要有效的字体文件。"));
+    if (cfg.subtitleText.trimmed().isEmpty()) {
         navigate(Captions);
+        showNotice(QStringLiteral("请输入字幕内容"));
         return;
     }
     const QString runtime = AppPaths::data() + "/runtime";
-    const QString input = QString("http://127.0.0.1:%1/%2/index.m3u8").arg(cfg.hlsPort).arg(cfg.sourcePath());
-    const QString output = QString("rtmp://127.0.0.1:%1/%2").arg(cfg.rtmpPort).arg(cfg.outputPath());
-    QSaveFile textFile(runtime + "/subtitle.txt");
-    const QByteArray text = cfg.subtitleText.toUtf8();
-    if (!textFile.open(QIODevice::WriteOnly) || textFile.write(text) != text.size() || !textFile.commit()) {
-        logMgr->log(textFile.errorString());
-        QMessageBox::warning(this, QStringLiteral("无法启动字幕转码"), QStringLiteral("无法保存字幕文件。详见运行日志。"));
+    if (!GStreamer::renderSubtitle(cfg, runtime + "/subtitle.png")) {
+        QMessageBox::warning(this, QStringLiteral("无法生成字幕"), QStringLiteral("请检查字幕字体和数据目录。"));
         return;
     }
-    // Use a fixed relative name; FFmpeg's two filter escaping layers then never see host paths.
-    const QString font = runtime + "/subtitle-font";
-    if (QFile::exists(font) && !QFile::remove(font)) {
-        QMessageBox::warning(this, QStringLiteral("无法替换字幕字体"), font);
-        return;
-    }
-    if (!QFile::copy(cfg.fontPath, font)) {
-        QMessageBox::warning(this, QStringLiteral("无法复制字幕字体"), cfg.fontPath);
-        return;
-    }
-    const QString filter = QString("drawtext=textfile=subtitle.txt:fontfile=%1:expansion=none:x=20:y=h-th-36:fontcolor=%2:fontsize=%3%4")
-        .arg(QFileInfo(font).fileName(), QColor(cfg.fontColor).name()).arg(cfg.fontSize)
-        .arg(cfg.shadowEnabled ? QStringLiteral(":shadowcolor=black@0.75:shadowx=2:shadowy=2") : QString());
-    const QStringList arguments{"-hide_banner", "-loglevel", "warning", "-i", input, "-vf", filter,
-        "-c:v", "libx264", "-preset", cfg.encoderPreset, "-b:v", QString::number(cfg.videoBitrate) + "k",
-        "-c:a", "aac", "-b:a", "128k", "-f", "flv", output};
     transcoding = true;
-    if (!procMgr->start(ProcessManager::Transcoder, ffmpeg, arguments, runtime)) transcoding = false;
+    if (!procMgr->start(ProcessManager::Transcoder, gst, GStreamer::subtitlePipeline(cfg), runtime, GStreamer::environment())) transcoding = false;
     updateStatus();
 }
 
 void MainWindow::stopTranscode() {
+    procMgr->stop(ProcessManager::RtcCaptions);
     procMgr->stop(ProcessManager::Transcoder);
     transcoding = false;
     updateStatus();
+}
+
+void MainWindow::startRtcRelay(bool captions) {
+    if (!rtcRelayPort) return;
+    const auto gst = GStreamer::executable();
+    const auto kind = captions ? ProcessManager::RtcCaptions : ProcessManager::RtcSource;
+    if (gst.isEmpty() || procMgr->active(kind)) return;
+    procMgr->start(kind, gst, GStreamer::rtcPipeline(cfg, rtcRelayPort, captions),
+        AppPaths::data() + "/runtime", GStreamer::environment());
 }
 
 void MainWindow::startFrp() {
@@ -343,47 +379,74 @@ void MainWindow::browseFont() {
 }
 
 void MainWindow::copyToClipboard(const QString &value, const QString &name) {
+    if (value.isEmpty() || value == QStringLiteral("已关闭")) return;
     QApplication::clipboard()->setText(value);
     showNotice(QStringLiteral("已复制%1").arg(name));
 }
 
 QString MainWindow::pushUrl() const {
+    if (!cfg.rtmpEnabled) return {};
     return QString("rtmp://%1:%2/%3").arg(localAddress()).arg(cfg.rtmpPort).arg(cfg.streamName);
 }
 
 QString MainWindow::playbackUrl(bool webRtc, bool withCaptions) const {
-    return QString("http://%1:%2/%3%4").arg(localAddress()).arg(webRtc ? cfg.webRtcPort : cfg.hlsPort)
-        .arg(withCaptions ? cfg.outputPath() : cfg.sourcePath(), webRtc ? QString() : QString("/index.m3u8"));
+    if (!(webRtc ? cfg.webRtcEnabled : cfg.hlsEnabled)) return {};
+    if (!webRtc) return QString("http://%1:%2/%3/hls.m3u8").arg(localAddress()).arg(cfg.hlsPort)
+        .arg(withCaptions ? cfg.outputPath() : cfg.sourcePath());
+    QUrl url(QString("http://%1:%2/player.html").arg(localAddress()).arg(cfg.webRtcPort));
+    QUrlQuery stream;
+    stream.addQueryItem("app", cfg.streamName);
+    stream.addQueryItem("stream", cfg.streamKey + (withCaptions ? "-sub-rtc" : "-rtc"));
+    url.setQuery(stream);
+    return url.toString();
 }
 
 void MainWindow::updateUrls() {
-    pushAddress->setText(pushUrl());
+    const auto display = [](const QString &url) { return url.isEmpty() ? QStringLiteral("已关闭") : url; };
+    pushAddress->setText(display(pushUrl()));
     playbackPushAddress->setText(pushAddress->text());
     streamKeyField->setText(cfg.streamKey);
     const bool withCaptions = playbackSource->currentIndex() == 1;
-    hlsAddress->setText(playbackUrl(false, withCaptions));
-    webRtcAddress->setText(playbackUrl(true, withCaptions));
+    hlsAddress->setText(display(playbackUrl(false, withCaptions)));
+    webRtcAddress->setText(display(playbackUrl(true, withCaptions)));
     for (auto *field : {pushAddress, playbackPushAddress, hlsAddress, webRtcAddress}) field->setCursorPosition(0);
 }
 
-QString MainWindow::configJson() const {
-    const QJsonObject config{{"schemaVersion", 1}, {"rtmpPort", cfg.rtmpPort}, {"hlsPort", cfg.hlsPort},
+bool MainWindow::exportConfig(const QString &path, QString *error) const {
+    constexpr auto maxConfigSize = 1024 * 1024;
+    QJsonObject config{{"schemaVersion", 1}, {"rtmpPort", cfg.rtmpPort}, {"hlsPort", cfg.hlsPort},
         {"apiPort", cfg.apiPort}, {"webRtcPort", cfg.webRtcPort}, {"icePort", cfg.icePort},
-        {"streamName", cfg.streamName}, {"streamKey", cfg.streamKey}, {"subtitleText", cfg.subtitleText},
-        {"fontPath", cfg.fontPath}, {"fontSize", cfg.fontSize}, {"fontColor", cfg.fontColor},
-        {"shadowEnabled", cfg.shadowEnabled}, {"videoBitrate", cfg.videoBitrate},
+        {"rtmpEnabled", cfg.rtmpEnabled}, {"hlsEnabled", cfg.hlsEnabled}, {"webRtcEnabled", cfg.webRtcEnabled},
+        {"apiEnabled", cfg.apiEnabled}, {"streamName", cfg.streamName}, {"streamKey", cfg.streamKey},
+        {"subtitleText", cfg.subtitleText}, {"fontPath", cfg.fontPath}, {"fontSize", cfg.fontSize},
+        {"fontColor", cfg.fontColor}, {"shadowEnabled", cfg.shadowEnabled}, {"videoBitrate", cfg.videoBitrate},
         {"encoderPreset", cfg.encoderPreset}, {"darkTheme", cfg.darkTheme}, {"animations", cfg.animations},
         {"frpConfigPath", cfg.frpConfigPath}};
-    return QString::fromUtf8(QJsonDocument(config).toJson(QJsonDocument::Indented));
-}
-
-bool MainWindow::exportConfig(const QString &path) const {
+    if (!cfg.frpConfigPath.isEmpty()) {
+        QFile frp(cfg.frpConfigPath);
+        if (!frp.open(QIODevice::ReadOnly)) {
+            *error = QStringLiteral("无法读取 FRP 配置文件：%1").arg(frp.errorString());
+            return false;
+        }
+        const auto content = frp.read(maxConfigSize + 1);
+        if (frp.error() != QFileDevice::NoError) {
+            *error = QStringLiteral("无法读取 FRP 配置文件：%1").arg(frp.errorString());
+            return false;
+        }
+        config.insert("frpConfigBase64", QString::fromLatin1(content.toBase64()));
+    }
+    const auto json = QJsonDocument(config).toJson(QJsonDocument::Indented);
+    if (json.size() > maxConfigSize) {
+        *error = QStringLiteral("配置备份超过 1 MiB，无法导出。");
+        return false;
+    }
     QSaveFile file(path);
-    const auto json = configJson().toUtf8();
-    return file.open(QIODevice::WriteOnly) && file.write(json) == json.size() && file.commit();
+    if (file.open(QIODevice::WriteOnly) && file.write(json) == json.size() && file.commit()) return true;
+    *error = file.errorString();
+    return false;
 }
 
-bool MainWindow::readConfigJson(const QByteArray &bytes, Config *candidate, QString *error) const {
+bool MainWindow::readConfigJson(const QByteArray &bytes, Config *candidate, QByteArray *frpContent, QString *error) const {
     const auto json = QJsonDocument::fromJson(bytes);
     if (!json.isObject()) { *error = QStringLiteral("文件不是有效的 JSON 配置。"); return false; }
     const auto object = json.object();
@@ -394,6 +457,10 @@ bool MainWindow::readConfigJson(const QByteArray &bytes, Config *candidate, QStr
     c.apiPort = object.value("apiPort").toInt(c.apiPort);
     c.webRtcPort = object.value("webRtcPort").toInt(c.webRtcPort);
     c.icePort = object.value("icePort").toInt(c.icePort);
+    c.rtmpEnabled = object.value("rtmpEnabled").toBool(c.rtmpEnabled);
+    c.hlsEnabled = object.value("hlsEnabled").toBool(c.hlsEnabled);
+    c.webRtcEnabled = object.value("webRtcEnabled").toBool(c.webRtcEnabled);
+    c.apiEnabled = object.value("apiEnabled").toBool(c.apiEnabled);
     c.streamName = object.value("streamName").toString(c.streamName);
     c.streamKey = object.value("streamKey").toString();
     c.subtitleText = object.value("subtitleText").toString(c.subtitleText);
@@ -409,6 +476,15 @@ bool MainWindow::readConfigJson(const QByteArray &bytes, Config *candidate, QStr
     c.frpConfigPath = object.value("frpConfigPath").toString();
     *error = c.validate();
     if (!error->isEmpty()) return false;
+    if (object.contains("frpConfigBase64")) {
+        const auto encoded = object.value("frpConfigBase64");
+        const auto decoded = QByteArray::fromBase64Encoding(encoded.toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+        if (!encoded.isString() || !decoded) {
+            *error = QStringLiteral("备份中的 FRP 配置数据无效。");
+            return false;
+        }
+        *frpContent = decoded.decoded.isNull() ? QByteArray("") : decoded.decoded;
+    }
     *candidate = c;
     return true;
 }
@@ -420,10 +496,30 @@ bool MainWindow::importConfig(const QString &path) {
     }
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { QMessageBox::warning(this, QStringLiteral("导入失败"), file.errorString()); return false; }
-    if (file.size() > 1024 * 1024) { QMessageBox::warning(this, QStringLiteral("导入失败"), QStringLiteral("配置文件过大。")); return false; }
+    const auto json = file.read(1024 * 1024 + 1);
+    if (json.size() > 1024 * 1024 || file.error() != QFileDevice::NoError) {
+        QMessageBox::warning(this, QStringLiteral("导入失败"), QStringLiteral("配置文件过大或读取失败。"));
+        return false;
+    }
     Config draft;
     QString error;
-    if (!readConfigJson(file.readAll(), &draft, &error)) { QMessageBox::warning(this, QStringLiteral("导入失败"), error); return false; }
+    QByteArray frpContent;
+    if (!readConfigJson(json, &draft, &frpContent, &error)) {
+        QMessageBox::warning(this, QStringLiteral("导入失败"), error);
+        return false;
+    }
+    if (!frpContent.isNull()) {
+        const auto hash = QCryptographicHash::hash(frpContent, QCryptographicHash::Sha256).toHex();
+        const auto directory = AppPaths::data() + "/frp/" + QString::fromLatin1(hash);
+        const auto restored = directory + "/frpc.toml";
+        QSaveFile frp(restored);
+        if (!QDir().mkpath(directory) || !frp.open(QIODevice::WriteOnly) ||
+            frp.write(frpContent) != frpContent.size() || !frp.commit()) {
+            QMessageBox::warning(this, QStringLiteral("导入失败"), QStringLiteral("无法恢复 FRP 配置文件。"));
+            return false;
+        }
+        draft.frpConfigPath = restored;
+    }
     cfg = draft;
     cfg.save();
     logMgr->log(QStringLiteral("已导入配置文件。"));
@@ -433,7 +529,7 @@ bool MainWindow::importConfig(const QString &path) {
 void MainWindow::processCrashed(ProcessManager::Kind kind, const QString &details) {
     const QString name = processName(kind);
     logMgr->log(QStringLiteral("%1 异常：%2").arg(name, clean(details, cfg.streamKey)));
-    if (showingCrashNotice) return;
+    if (showingCrashNotice || QStandardPaths::isTestModeEnabled()) return;
     showingCrashNotice = true;
     QTimer::singleShot(0, this, [this, name] {
         QMessageBox notice(QMessageBox::Critical, QStringLiteral("%1 崩溃了").arg(name),

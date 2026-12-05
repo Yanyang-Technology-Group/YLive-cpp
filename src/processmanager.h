@@ -5,12 +5,12 @@
 class ProcessManager : public QObject {
     Q_OBJECT
 public:
-    enum Kind { Engine, Transcoder, Tunnel, Count };
+    enum Kind { Engine, Transcoder, RtcSource, RtcCaptions, Tunnel, Count };
     Q_ENUM(Kind)
     explicit ProcessManager(QObject *parent = nullptr);
     ~ProcessManager() override;
     bool start(Kind kind, const QString &executable, const QStringList &arguments,
-               const QString &directory);
+               const QString &directory, const QProcessEnvironment &environment = {});
     void stop(Kind kind);
     bool active(Kind kind) const;
 signals:

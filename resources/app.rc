@@ -15,12 +15,12 @@ BEGIN
         BLOCK "080404B0"
         BEGIN
             VALUE "CompanyName", "晏阳技术组"
-            VALUE "FileDescription", "Y Live - RTMP to HLS Live Streaming Tool"
+            VALUE "FileDescription", "YLive - RTMP to HLS Live Streaming Tool"
             VALUE "FileVersion", "1.0.1"
             VALUE "InternalName", "YLive-cpp"
             VALUE "LegalCopyright", "©2026 晏阳技术组 GPLv3"
             VALUE "OriginalFilename", "YLive-cpp.exe"
-            VALUE "ProductName", "Y Live"
+            VALUE "ProductName", "YLive"
             VALUE "ProductVersion", "1.0.1"
         END
     END

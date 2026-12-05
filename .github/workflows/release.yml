@@ -12,7 +12,7 @@ on:
         type: choice
         options: [dev, release]
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: release-${{ inputs.version }}
   cancel-in-progress: false
@@ -29,6 +29,9 @@ jobs:
           [[ "$CHANNEL" == dev || "$CHANNEL" == release ]] || exit 1
   package:
     needs: validate
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -42,10 +45,10 @@ jobs:
     steps:
       - name: Install Debian build tools
         if: matrix.name == 'Debian12-x64'
-        run: apt-get update && apt-get install -y ca-certificates curl git cmake ninja-build g++ qt6-base-dev ffmpeg
+        run: apt-get update && apt-get install -y ca-certificates curl git cmake ninja-build g++ qt6-base-dev qt6-wayland libssl-dev lsof pkg-config python3 gstreamer1.0-tools libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-rtsp gstreamer1.0-libav
       - name: Install Arch Linux build tools
         if: matrix.name == 'ArchLinux-x64'
-        run: pacman -Syu --noconfirm --needed ca-certificates curl git cmake ninja gcc qt6-base qt6-wayland vulkan-headers ffmpeg
+        run: pacman -Syu --noconfirm --needed ca-certificates curl git cmake ninja gcc qt6-base qt6-wayland vulkan-headers openssl lsof pkgconf python gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-rtsp-server gst-libav
       - uses: actions/checkout@v4
       - name: Set up MSVC environment
         if: runner.os == 'Windows'
@@ -69,29 +72,69 @@ jobs:
         run: |
           cmake --build build --parallel 2
           ctest --test-dir build --output-on-failure
-      - name: Stage Windows bundle
+      - name: Stage Windows application and GStreamer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force stage/libs/mediamtx,stage/libs/ffmpeg | Out-Null
+          New-Item -ItemType Directory -Force stage | Out-Null
           Copy-Item build/YLive-cpp.exe stage/
-          Copy-Item fonts stage/ -Recurse
+          Copy-Item fonts,LICENSE stage/ -Recurse
           windeployqt --release --compiler-runtime --dir stage build/YLive-cpp.exe
-          $base = "https://github.com/bluenviron/mediamtx/releases/download/v1.21.4"
-          Invoke-WebRequest "$base/mediamtx_v1.21.4_windows_amd64.zip" -OutFile mediamtx.zip
-          Expand-Archive mediamtx.zip mediamtx-extract
-          Copy-Item (Get-ChildItem mediamtx-extract -Filter mediamtx.exe -Recurse | Select-Object -First 1).FullName stage/libs/mediamtx/mediamtx.exe
-          Invoke-WebRequest "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ffmpeg.zip
-          Expand-Archive ffmpeg.zip ffmpeg-extract
-          $ffmpegBin = Split-Path (Get-ChildItem ffmpeg-extract -Filter ffmpeg.exe -Recurse | Select-Object -First 1).FullName
-          Copy-Item "$ffmpegBin/*" stage/libs/ffmpeg/ -Recurse
+          if ($LASTEXITCODE -ne 0) { throw 'Qt deployment failed' }
+          ./packaging/bundle-gstreamer.ps1 stage build/gstreamer
+      - name: Bundle Windows ZLMediaKit and FRP
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          CC: cl
+          CXX: cl
+        run: |
+          "$VCPKG_INSTALLATION_ROOT/vcpkg.exe" install openssl:x64-windows-static
+          export OPENSSL_ROOT_DIR="$VCPKG_INSTALLATION_ROOT/installed/x64-windows-static"
+          bash packaging/bundle-zlmediakit.sh stage build/zlmediakit
+          bash packaging/bundle-frp.sh stage windows_amd64
+      - name: Sign in to Azure for Windows code signing
+        if: runner.os == 'Windows' && vars.WINDOWS_SIGNING_ENABLED == 'true'
+        uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3.0.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign Windows executable
+        if: runner.os == 'Windows' && vars.WINDOWS_SIGNING_ENABLED == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\stage\YLive-cpp.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Verify and package Windows bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_ENABLED: ${{ vars.WINDOWS_SIGNING_ENABLED }}
+        run: |
+          if ($env:WINDOWS_SIGNING_ENABLED -eq "true") {
+            $signature = Get-AuthenticodeSignature -LiteralPath stage/YLive-cpp.exe
+            if ($signature.Status -ne "Valid" -or !$signature.TimeStamperCertificate) {
+              throw "Windows executable has no valid timestamped Authenticode signature ($($signature.Status))."
+            }
+          } else {
+            Write-Output "::warning::Windows executable is unsigned. Configure Windows code signing to identify the publisher in SmartScreen."
+          }
           Remove-Item Env:QT_PLUGIN_PATH,Env:QT_QPA_PLATFORM_PLUGIN_PATH -ErrorAction SilentlyContinue
           $smoke = Start-Process -FilePath (Resolve-Path stage/YLive-cpp.exe) -ArgumentList "--smoke-test" -Wait -PassThru -WindowStyle Hidden
           if ($smoke.ExitCode -ne 0) { throw "Packaged Windows UI smoke test failed" }
-          & stage/libs/mediamtx/mediamtx.exe --version
-          if ($LASTEXITCODE -ne 0) { throw "Packaged MediaMTX failed to start" }
-          & stage/libs/ffmpeg/ffmpeg.exe -hide_banner -version
-          if ($LASTEXITCODE -ne 0) { throw "Packaged FFmpeg failed to start" }
+          & stage/libs/zlmediakit/MediaServer.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "Packaged ZLMediaKit failed to start" }
+          & stage/libs/frp/frpc.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "Packaged FRP client failed to start" }
+          ./packaging/check-gstreamer.ps1 stage
+          $media = Start-Process -FilePath (Resolve-Path stage/YLive-cpp.exe) -ArgumentList '--media-smoke-test' -Wait -PassThru -WindowStyle Hidden
+          if ($media.ExitCode -ne 0) { throw "Packaged Windows media smoke test failed" }
           Compress-Archive stage/* "YLive-${{ inputs.channel }}-${{ inputs.version }}-${{ matrix.name }}.zip"
       - name: Stage macOS bundle
         if: runner.os == 'macOS'
@@ -100,15 +143,21 @@ jobs:
           set -euxo pipefail
           mkdir -p stage
           ditto build/YLive-cpp.app stage/YLive.app
-          mkdir -p stage/YLive.app/Contents/MacOS/libs/mediamtx stage/YLive.app/Contents/Resources/fonts
-          cp -r fonts/. stage/YLive.app/Contents/Resources/fonts/
-          base="https://github.com/bluenviron/mediamtx/releases/download/v1.21.4"
-          curl -fL "$base/mediamtx_v1.21.4_darwin_arm64.tar.gz" -o /tmp/mtx.tgz
-          tar -xzf /tmp/mtx.tgz -C stage/YLive.app/Contents/MacOS/libs/mediamtx
+          contents=stage/YLive.app/Contents
+          mkdir -p "$contents/Resources/fonts"
+          cp fonts/SourceHanSansCN-Bold.otf "$contents/Resources/fonts/"
           macdeployqt stage/YLive.app -always-overwrite
-          stage/YLive.app/Contents/MacOS/libs/mediamtx/mediamtx --version
-          env -u QT_PLUGIN_PATH -u QT_QPA_PLATFORM_PLUGIN_PATH stage/YLive.app/Contents/MacOS/YLive-cpp --smoke-test
-          printf 'Optional subtitle transcoding: install FFmpeg with brew install ffmpeg.\n' > stage/README.txt
+          export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          bash packaging/bundle-zlmediakit.sh "$contents/MacOS" build/zlmediakit
+          bash packaging/bundle-gstreamer-macos.sh "$contents/MacOS" build/gstreamer
+          bash packaging/bundle-frp.sh "$contents/MacOS" darwin_arm64
+          codesign --force --deep --sign - stage/YLive.app
+          "$contents/MacOS/libs/zlmediakit/MediaServer" --version
+          "$contents/MacOS/libs/frp/frpc" --version
+          bash packaging/check-gstreamer.sh "$contents/MacOS"
+          env -u QT_PLUGIN_PATH -u QT_QPA_PLATFORM_PLUGIN_PATH "$contents/MacOS/YLive-cpp" --smoke-test
+          env -u QT_PLUGIN_PATH -u QT_QPA_PLATFORM_PLUGIN_PATH "$contents/MacOS/YLive-cpp" --media-smoke-test
+          printf 'Qt, ZLMediaKit, GStreamer and the FRP client are included.\n' > stage/README.txt
           tar -czf "YLive-${{ inputs.channel }}-${{ inputs.version }}-${{ matrix.name }}.tar.gz" -C stage .
       - name: Build and verify Linux release archive
         if: runner.os == 'Linux'
@@ -129,6 +178,8 @@ jobs:
           retention-days: 14
   publish:
     needs: package
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -139,7 +190,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.channel == 'release' && format('v{0}', inputs.version) || format('dev-{0}', inputs.version) }}
-          name: ${{ inputs.channel == 'release' && format('Y Live v{0}', inputs.version) || format('Y Live Dev {0}', inputs.version) }}
+          name: ${{ inputs.channel == 'release' && format('YLive v{0}', inputs.version) || format('YLive Dev {0}', inputs.version) }}
           prerelease: ${{ inputs.channel == 'dev' }}
           target_commitish: ${{ github.sha }}
           generate_release_notes: true

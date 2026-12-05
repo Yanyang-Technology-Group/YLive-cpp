@@ -13,7 +13,10 @@ add_executable(YLive-cpp
     src/main.cpp src/mainwindow.cpp src/mainwindow.h
     src/workspace.cpp src/uitheme.cpp src/uitheme.h
     src/config.cpp src/config.h
+    src/gstreamer.cpp src/gstreamer.h src/mediasmoke.cpp
     src/processmanager.cpp src/processmanager.h
+    src/portreservations.cpp src/portreservations.h
+    src/portsettings.cpp
     src/logmanager.cpp src/logmanager.h
 )
 qt_add_resources(YLive-cpp "branding" PREFIX "/brand" BASE "resources" FILES resources/app-icon.png)
@@ -32,16 +35,28 @@ if(BUILD_TESTING)
         target_compile_options(ylive-config-tests PRIVATE /utf-8)
     endif()
     add_test(NAME ylive-config COMMAND ylive-config-tests)
+    add_executable(ylive-port-tests tests/portreservations_test.cpp src/portreservations.cpp src/portreservations.h)
+    target_include_directories(ylive-port-tests PRIVATE src)
+    target_link_libraries(ylive-port-tests PRIVATE Qt6::Network)
+    if(WIN32)
+        target_link_libraries(ylive-port-tests PRIVATE ws2_32 iphlpapi)
+    endif()
+    if(MSVC)
+        target_compile_options(ylive-port-tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME ylive-port-reservations COMMAND ylive-port-tests)
     add_test(NAME ylive-ui-smoke COMMAND YLive-cpp --smoke-test)
     set_tests_properties(ylive-ui-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 20)
 endif()
 if(WIN32)
+    target_link_libraries(YLive-cpp PRIVATE ws2_32 iphlpapi)
     set_target_properties(YLive-cpp PROPERTIES WIN32_EXECUTABLE TRUE)
     target_sources(YLive-cpp PRIVATE resources/app.rc)
+    set_source_files_properties(resources/app.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/app-icon.ico")
 elseif(APPLE)
     set_target_properties(YLive-cpp PROPERTIES MACOSX_BUNDLE TRUE
         MACOSX_BUNDLE_ICON_FILE "app-icon.icns"
-        MACOSX_BUNDLE_BUNDLE_NAME "Y Live"
+        MACOSX_BUNDLE_BUNDLE_NAME "YLive"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${YLIVE_RELEASE_VERSION}"
         MACOSX_BUNDLE_GUI_IDENTIFIER "studio.yanyang.ylive")
     set_source_files_properties(resources/app-icon.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
