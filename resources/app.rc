@@ -1,4 +1,6 @@
+#pragma code_page(65001)
 #include <windows.h>
+1 ICON "app-icon.ico"
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION 1,0,1,0
 PRODUCTVERSION 1,0,1,0

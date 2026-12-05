@@ -25,16 +25,16 @@ jobs:
         include:
           - { name: 'Windows · MSVC', runner: windows-2022, qt: '6.8.3', arch: win64_msvc2022_64, container: '' }
           - { name: 'macOS · Apple Silicon', runner: macos-15, qt: '6.8.3', arch: clang_64, container: '' }
-          - { name: 'Debian 12', runner: ubuntu-22.04, qt: '6.4.*', arch: '', container: 'debian:12' }
-          - { name: 'Arch Linux', runner: ubuntu-24.04, qt: '', arch: '', container: 'archlinux:base-devel' }
+          - { name: 'Debian 12', runner: ubuntu-22.04, qt: '', arch: '', container: 'debian:12', package: Debian12-x64 }
+          - { name: 'Arch Linux', runner: ubuntu-24.04, qt: '', arch: '', container: 'archlinux:base-devel', package: ArchLinux-x64 }
     container: ${{ matrix.container }}
     steps:
       - name: Install Debian build tools
         if: matrix.name == 'Debian 12'
-        run: apt-get update && apt-get install -y ca-certificates curl git cmake ninja-build g++ qt6-base-dev
+        run: apt-get update && apt-get install -y ca-certificates curl git cmake ninja-build g++ qt6-base-dev ffmpeg
       - name: Install Arch Linux build tools
         if: matrix.name == 'Arch Linux'
-        run: pacman -Syu --noconfirm --needed ca-certificates curl git cmake ninja gcc qt6-base vulkan-headers
+        run: pacman -Syu --noconfirm --needed ca-certificates curl git cmake ninja gcc qt6-base qt6-wayland vulkan-headers ffmpeg
       - uses: actions/checkout@v4
       - name: Set up MSVC environment
         if: runner.os == 'Windows'
@@ -55,3 +55,11 @@ jobs:
         run: cmake --build build --parallel 2
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Build and verify Linux release archive
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          bash packaging/linux-bundle.sh build "$PACKAGE" "YLive-check-$PACKAGE.tar.gz"
+          bash packaging/check-linux-bundle.sh "YLive-check-$PACKAGE.tar.gz" build/package-check

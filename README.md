@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="resources/y-live-logo.svg" width="112" height="112" alt="Y Live logo">
+<img src="resources/app-icon.png" width="112" height="112" alt="Y Live logo">
 
 # Y Live
 
@@ -27,24 +27,25 @@
 <br>
 
 <div align="center">
-<img src="docs/images/y-live-showcase.svg" width="96%" alt="Y Live 圆润清爽的桌面直播工作台，包含检查环境、设置字幕、连接 OBS 的三步开播引导">
+<img src="docs/images/overview-light.png" width="96%" alt="Y Live 浅色主题的直播概览">
 
-<sub>一眼看懂怎么开播：先检查环境，再设置画面，然后连接 OBS。</sub>
+<img src="docs/images/captions-dark.png" width="47%" alt="深色主题的字幕预览">
+<img src="docs/images/settings-dark.png" width="47%" alt="深色主题的外观设置">
 </div>
 
 ## ✨ 专为「开始直播」这件事设计
 
 <table>
 <tr>
-<td width="50%"><h3>🌱 萌新配置</h3><p>跟着「检查环境 → 准备画面 → 连接 OBS」三步引导快速开播。状态一目了然，推流地址一键复制。</p></td>
-<td width="50%"><h3>🛠️ 高级配置</h3><p>切换高级模式，自行设置直播路径、网络端口、视频码率、编码预设和可选 FRP 内网穿透。</p></td>
+<td width="50%"><h3>🎬 直播概览</h3><p>查看媒体组件和 OBS 推流状态，启动直播服务，一键复制推流地址。</p></td>
+<td width="50%"><h3>🛠️ 集中设置</h3><p>在设置页调整直播路径、网络端口、视频码率和编码预设，也可选择 FRP 内网穿透配置。</p></td>
 </tr>
 <tr>
 <td width="50%"><h3>🎨 把字幕叠在直播画面上</h3><p>使用 FFmpeg 将 OBS 视频烧录字幕并重新发布。可以预览字幕、切换字体和文字颜色。</p></td>
 <td width="50%"><h3>📡 HLS 和 WebRTC 分享</h3><p>使用 MediaMTX 提供稳定的 RTMP 推流和 HLS、WebRTC 播放，支持分享带字幕的直播。</p></td>
 </tr>
 <tr>
-<td width="50%"><h3>☀️ 浅色和深色主题</h3><p>圆润的自绘无边框窗口、顶部导航、水滴环绕 YL 圆形 Logo 和轻快的切页动画。</p></td>
+<td width="50%"><h3>☀️ 浅色和深色主题</h3><p>在「设置 → 外观」切换浅色和深色主题。开屏水滴与组件回弹动画可在同一页面开关。</p></td>
 <td width="50%"><h3>🧡 配置和崩溃日志</h3><p>设置自动保存，可导入导出配置；每次启动分别记录日志，崩溃后提示打开日志目录。</p></td>
 </tr>
 </table>
@@ -57,8 +58,10 @@
 |:--|:--|:--|
 | 🪟 Windows 10 / 11 | Windows x64 | Zip 可移植版 |
 | 🍎 macOS | Apple Silicon | Tar.gz 应用包 |
-| 🔴 Debian 12 | x86_64 | Tar.gz 可移植版 |
-| 🔷 Arch Linux | x86_64 | Tar.gz 可移植版 |
+| 🔴 Debian 12 | x86_64 | Tar.gz，使用系统 Qt 和 FFmpeg |
+| 🔷 Arch Linux | x86_64 | Tar.gz，使用系统 Qt 和 FFmpeg |
+
+Linux 用户可按发布包内 `README.txt` 安装运行依赖，再从解压目录运行 `./YLive-cpp`。
 
 ### 从源代码构建
 
@@ -92,7 +95,7 @@ cd YLive-cpp
 - [FFmpeg](https://ffmpeg.org/)：烧录水印字幕和视频编码。
 - [FRP](https://github.com/fatedier/frp)：可选的内网穿透客户端。
 
-请分别从官方渠道安装这些引擎。可以将系统可执行文件添加到 PATH，或将可执行文件放入应用目录：
+四个平台的发布包均附带 MediaMTX。Windows 包附带 FFmpeg，Linux 使用系统 FFmpeg，macOS 可通过 `brew install ffmpeg` 安装。自行构建时，可把所需引擎加入 PATH 或放到应用目录。
 
 ~~~~text
 Y Live/
@@ -104,8 +107,6 @@ Y Live/
 └── fonts/SourceHanSansCN-Bold.otf
 ~~~~
 
-Y Live 不内嵌第三方可执行文件，允许用户按自己的系统选择媒体服务版本。
-
 <details>
 <summary><strong>高级用户：关于推流权限、码率与直播地址</strong></summary>
 
@@ -116,11 +117,11 @@ Y Live 不内嵌第三方可执行文件，允许用户按自己的系统选择�
 
 🐛 [报告问题](https://github.com/Yanyang-Technology-Group/YLive-cpp/issues/new?template=bug_report.yml) · ✨ [提出功能建议](https://github.com/Yanyang-Technology-Group/YLive-cpp/issues/new?template=feature_request.yml) · 🗨️ [参与讨论](https://github.com/Yanyang-Technology-Group/YLive-cpp/discussions)
 
-每次提交和 PR 都会自动检查 Windows、macOS、Debian 和 Arch Linux 构建与配置测试。
+每次提交和 PR 都会在 Windows、macOS、Debian 和 Arch Linux 上编译并验证配置与界面。Debian 和 Arch Linux 还会实际打包并从解压目录启动。
 
 <div align="center">
 <br>
-<img src="resources/y-live-logo.svg" width="52" height="52" alt="圆形 YL logo">
+<img src="resources/app-icon.png" width="52" height="52" alt="Y Live logo">
 
 <strong>Y × L · 让开播，自然发生。</strong>
 

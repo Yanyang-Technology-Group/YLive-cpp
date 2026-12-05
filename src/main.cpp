@@ -1,82 +1,120 @@
 #include <QApplication>
-#include <QElapsedTimer>
 #include <QDateTime>
-#include <QDir>
+#include <QEasingCurve>
+#include <QElapsedTimer>
 #include <QFile>
-#include <QGuiApplication>
-#include <QIcon>
-#include <QPixmap>
+#include <QFontDatabase>
+#include <QLockFile>
 #include <QPainter>
 #include <QPainterPath>
 #include <QRadialGradient>
-#include <QRegularExpression>
-#include <QPropertyAnimation>
 #include <QScreen>
+#include <QSettings>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTimer>
-#include <QWidget>
+#include <cmath>
+#include <memory>
 #include "mainwindow.h"
+#include "uitheme.h"
 
 namespace {
 LogManager *logs = nullptr;
-void qtLogHandler(QtMsgType type, const QMessageLogContext &context, const QString &message) {
-    Q_UNUSED(context);
+
+void qtLogHandler(QtMsgType type, const QMessageLogContext &, const QString &message) {
     if (logs) {
-        const QString level = type == QtCriticalMsg || type == QtFatalMsg ? "CRITICAL" :
-                              type == QtWarningMsg ? "WARNING" :
-                              type == QtInfoMsg ? "INFO" : "DEBUG";
-        logs->log(QString("[%1] %2").arg(level, message));
+        const char *level = type == QtCriticalMsg || type == QtFatalMsg ? "CRITICAL" :
+                            type == QtWarningMsg ? "WARNING" : type == QtInfoMsg ? "INFO" : "DEBUG";
+        logs->log(QStringLiteral("[%1] %2").arg(QString::fromLatin1(level), message));
     }
-    if (type == QtFatalMsg) abort();
 }
 
-class StartupSplash final : public QWidget {
+class Splash final : public QWidget {
 public:
-    explicit StartupSplash() : QWidget(nullptr,
-        Qt::SplashScreen | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint) {
+    static constexpr int duration = 1630;
+    explicit Splash(bool dark) : QWidget(nullptr, Qt::SplashScreen | Qt::FramelessWindowHint),
+        colors(Ui::theme(dark)), mark(Ui::logo().pixmap(QSize(91, 91), devicePixelRatioF())) {
         setAttribute(Qt::WA_TranslucentBackground);
-        resize(350, 320);
-        if (auto *screen = QGuiApplication::primaryScreen())
-            move(screen->availableGeometry().center() - rect().center());
-        clock.start();
-        timer.setInterval(16);
-        connect(&timer, &QTimer::timeout, this, [this] { update(); });
+        resize(300, 280);
+        if (auto *screen = QGuiApplication::primaryScreen()) move(screen->availableGeometry().center() - rect().center());
+        frame.setTimerType(Qt::PreciseTimer);
+        frame.setInterval(16);
+        connect(&frame, &QTimer::timeout, this, qOverload<>(&QWidget::update));
     }
-    void begin() { show(); timer.start(); }
-    void finish() { timer.stop(); close(); }
-    bool complete() const { return clock.elapsed() >= 1850; }
+    void begin() { time.start(); frame.start(); show(); }
+    void finish() { frame.stop(); hide(); }
 protected:
+    void mousePressEvent(QMouseEvent *) override {}
     void paintEvent(QPaintEvent *) override {
-        const qreal t = qMin<qreal>(1, clock.elapsed() / 1850.0);
+        const auto progress = [now = time.elapsed()](int a, int b) { return qBound<qreal>(0., (now - a) / qreal(b - a), 1.); };
+        const auto eased = [](qreal t, QEasingCurve::Type curve) { return QEasingCurve(curve).valueForProgress(t); };
+        const qreal enter = eased(progress(0, 235), QEasingCurve::OutCubic);
+        const qreal fade = 1 - progress(1440, duration);
+        constexpr qreal center = 150, logoY = 105, ground = 180, pi = 3.141592653589793;
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        p.fillRect(rect(), QColor(20, 21, 25, 244));
-        const QPointF c(width() / 2.0, height() / 2.0 - 12);
-        QRadialGradient glow(c, 100);
-        glow.setColorAt(0, QColor(232, 95, 69, 36));
-        glow.setColorAt(1, QColor(232, 95, 69, 0));
-        p.setPen(Qt::NoPen); p.setBrush(glow); p.drawEllipse(c, 100, 100);
-        p.setBrush(QColor("#E85F45")); p.drawEllipse(c, 43, 43);
-        p.setPen(QPen(Qt::white, 5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        QPainterPath yl;
-        yl.moveTo(c.x()-17,c.y()-19); yl.lineTo(c.x(),c.y()-2); yl.lineTo(c.x()+17,c.y()-19);
-        yl.moveTo(c.x(),c.y()-2); yl.lineTo(c.x(),c.y()+15); yl.lineTo(c.x()+17,c.y()+15);
-        p.drawPath(yl);
-        p.setPen(QColor("#F6F1EC")); p.setFont(QFont("Segoe UI",20,QFont::DemiBold));
-        p.drawText(QRect(0,204,width(),32),Qt::AlignCenter,QStringLiteral("Y Live"));
-        p.setPen(QColor("#A5A1A0"));p.setFont(QFont("Segoe UI",10));
-        p.drawText(QRect(0,238,width(),24),Qt::AlignCenter,QStringLiteral("让开播变得更简单"));
-        const QPointF orbit=c+QPointF(55*qCos(t*2*M_PI-M_PI_2),55*qSin(t*2*M_PI-M_PI_2));
-        const qreal fall=qBound<qreal>(0,(t-.72)/.28,1);
-        const QPointF drop=t<.72?orbit:QPointF(orbit.x(),c.y()+85*fall);
-        QPainterPath water;water.moveTo(drop.x(),drop.y()-8);
-        water.cubicTo(drop.x()+12,drop.y()+8,drop.x()+9,drop.y()+14,drop.x(),drop.y()+14);
-        water.cubicTo(drop.x()-9,drop.y()+14,drop.x()-12,drop.y()+8,drop.x(),drop.y()-8);
-        p.setPen(Qt::NoPen);p.setBrush(QColor("#F2997C"));p.drawPath(water);
-        if(t>.93){p.setBrush(Qt::NoBrush);p.setPen(QPen(QColor(242,153,124,int(150*(1-(t-.93)/.07))),2));p.drawEllipse(QPointF(c.x(),c.y()+88),20*(t-.93)/.07,4*(t-.93)/.07);}
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        p.setOpacity(enter * fade);
+        p.setPen(QPen(colors.border, 1));
+        p.setBrush(colors.window);
+        p.drawRoundedRect(QRectF(17, 12, 266, 249), 33, 33);
+        QRadialGradient halo(QPointF(center, logoY), 98);
+        halo.setColorAt(0, colors.tint);
+        halo.setColorAt(1, Qt::transparent);
+        p.setPen(Qt::NoPen);
+        p.setBrush(halo);
+        p.drawEllipse(QPointF(center, logoY), 98, 87);
+        p.drawPixmap(QPointF(center - 45.5, logoY - 45.5 - 6 * (1 - enter)), mark);
+        p.setPen(colors.text);
+        QFont font = p.font(); font.setPixelSize(24); font.setBold(true); p.setFont(font);
+        p.drawText(QRectF(25, 186, 250, 31), Qt::AlignCenter, QStringLiteral("Y Live"));
+        font.setPixelSize(11); font.setBold(false); font.setLetterSpacing(QFont::AbsoluteSpacing, 2.);
+        p.setFont(font); p.setPen(colors.muted);
+        p.drawText(QRectF(25, 218, 250, 19), Qt::AlignCenter, QStringLiteral("LIVE WORKSPACE"));
+
+        const auto orbit = [](qreal t) {
+            const qreal angle = 2 * pi * (t + .25);
+            return QPointF(center + std::cos(angle) * 59, logoY + std::sin(angle) * 51);
+        };
+        const qreal revolution = eased(progress(130, 990), QEasingCurve::InOutSine);
+        const qreal fall = eased(progress(990, 1220), QEasingCurve::InQuad);
+        const qreal hit = progress(1220, 1570);
+        if (hit > 0) {
+            for (int i = 0; i < 2; ++i) {
+                qreal ripple = qBound<qreal>(0., (hit - .18 * i) / (1 - .18 * i), 1.);
+                if (ripple <= 0.) continue;
+                ripple = eased(ripple, QEasingCurve::OutCubic);
+                QColor water("#58a7f4"); water.setAlphaF((1 - ripple) * .7 * fade);
+                p.setPen(QPen(water, 1.5)); p.setBrush(Qt::NoBrush);
+                p.drawEllipse(QPointF(center, ground), 4. + ripple * 40, 1.5 + ripple * 7);
+            }
+        }
+        if (hit < .57) {
+            QPointF point = orbit(revolution) + QPointF(0, 17 * fall);
+            point.ry() -= 7 * std::sin(hit / .57 * pi);
+            p.setOpacity(enter * fade * (1 - hit / .57));
+            for (int i = 3; i >= 1 && fall == 0; --i) {
+                if (revolution < .012 * i) continue;
+                QColor trail("#58a7f4"); trail.setAlpha(100 - 22 * i);
+                p.setPen(Qt::NoPen); p.setBrush(trail);
+                p.drawEllipse(orbit(revolution - .012 * i), 4. - i * .7, 4. - i * .7);
+            }
+            const qreal squash = std::sin(qBound<qreal>(0., hit * 3., 1.) * pi);
+            p.save(); p.translate(point);
+            p.scale(1 - .14 * fall + .57 * squash, 1 + .23 * fall - .58 * squash);
+            QPainterPath drop;
+            drop.moveTo(0, -10); drop.cubicTo(3, -3, 7.6, 0, 7.6, 5);
+            drop.cubicTo(7.6, 14, -7.6, 14, -7.6, 5); drop.cubicTo(-7.6, 0, -3, -3, 0, -10);
+            p.setPen(Qt::NoPen); p.setBrush(QColor("#53a6ef")); p.drawPath(drop);
+            p.setBrush(QColor(255, 255, 255, 160)); p.drawEllipse(QPointF(-2.2, 2.5), 1.7, 2.4);
+            p.restore();
+        }
     }
 private:
-    QElapsedTimer clock; QTimer timer;
+    Ui::Theme colors;
+    QPixmap mark;
+    QElapsedTimer time;
+    QTimer frame;
 };
 }
 
@@ -86,48 +124,72 @@ int main(int argc, char *argv[]) {
     QApplication::setApplicationName("YLive");
     QApplication::setApplicationDisplayName(QStringLiteral("Y Live"));
     QApplication::setApplicationVersion(YLIVE_VERSION);
-    QPixmap logo(128,128);logo.fill(Qt::transparent);
-    {QPainter p(&logo);p.setRenderHint(QPainter::Antialiasing);p.setBrush(QColor("#202127"));p.setPen(Qt::NoPen);p.drawEllipse(2,2,124,124);p.setBrush(QColor("#E85F45"));p.drawEllipse(9,9,110,110);p.setPen(QPen(Qt::white,8,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));QPainterPath path;path.moveTo(34,37);path.lineTo(64,65);path.lineTo(94,37);path.moveTo(64,64);path.lineTo(64,96);path.lineTo(96,96);p.drawPath(path);}
-    QApplication::setWindowIcon(QIcon(logo));
+    QApplication::setStyle("Fusion");
+    QApplication::setWindowIcon(Ui::logo());
+    // Prefer the platform's interface font; use the bundled CJK face as fallback on bare Linux desktops.
+    const QStringList families = QFontDatabase::families();
+    if (!families.contains("Microsoft YaHei UI") && !families.contains("PingFang SC") &&
+        !families.contains("Noto Sans CJK SC")) {
+        const int id = QFontDatabase::addApplicationFont(AppPaths::asset("fonts/SourceHanSansCN-Bold.otf"));
+        const auto localFamilies = QFontDatabase::applicationFontFamilies(id);
+        if (!localFamilies.isEmpty()) {
+            QFont font = app.font();
+            if (QGuiApplication::platformName() == "offscreen" && families.contains("Microsoft YaHei"))
+                font.setFamilies({"Segoe UI", "Microsoft YaHei"});
+            else {
+                auto preferred = font.families();
+                preferred.append(localFamilies.constFirst());
+                font.setFamilies(preferred);
+            }
+            app.setFont(font);
+        }
+    }
+    const bool smoke = app.arguments().contains("--smoke-test");
+    const bool skipSplash = smoke || app.arguments().contains("--no-splash");
+    std::unique_ptr<QTemporaryDir> temporarySettings;
+    if (smoke) {
+        temporarySettings = std::make_unique<QTemporaryDir>();
+        if (!temporarySettings->isValid()) return 3;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temporarySettings->path());
+        QStandardPaths::setTestModeEnabled(true);
+        if (Ui::logo().isNull()) return 3;
+    }
 
-    const QString data = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    QDir().mkpath(data);
+    const QString data = AppPaths::data();
+    QLockFile instance(data + "/.instance-lock");
+    if (!smoke && !instance.tryLock(0)) return 1;
     const QString markerPath = data + "/.session-active";
-    const bool previousCrash = QFile::exists(markerPath);
+    const bool previousCrash = !smoke && QFile::exists(markerPath);
     QFile marker(markerPath);
-    if (!marker.open(QIODevice::WriteOnly | QIODevice::Truncate)) return 2;
-    marker.write(QDateTime::currentDateTime().toString(Qt::ISODate).toUtf8());
-    marker.flush();
+    if (!smoke && marker.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        marker.write(QDateTime::currentDateTime().toString(Qt::ISODate).toUtf8());
+        marker.close();
+    }
 
     MainWindow window(previousCrash);
     logs = window.logger();
-    qInstallMessageHandler(qtLogHandler);
-    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&marker] {
-        qInstallMessageHandler(nullptr);
-        marker.close();
-        QFile::remove(marker.fileName());
+    if (!smoke) qInstallMessageHandler(qtLogHandler);
+    if (auto *screen = QGuiApplication::primaryScreen()) {
+        const QRect area = screen->availableGeometry();
+        if (QGuiApplication::platformName() != "offscreen")
+            window.resize(window.size().boundedTo(area.size()));
+        window.move(area.center() - window.rect().center());
+    }
+    Splash splash(window.configuration().darkTheme);
+    if (skipSplash || !window.configuration().animations) window.showWorkspace();
+    else {
+        splash.begin();
+        QTimer::singleShot(Splash::duration, &app, [&] { window.showWorkspace(); splash.finish(); });
+    }
+    if (smoke) QTimer::singleShot(750, &app, [&] {
+        const int index = app.arguments().indexOf("--screenshots");
+        const QString folder = index >= 0 ? app.arguments().value(index + 1) : QString();
+        app.exit(window.smokeTest(folder) ? 0 : 4);
     });
-
-    StartupSplash splash;
-    splash.begin();
-    QTimer reveal;
-    reveal.setInterval(20);
-    QObject::connect(&reveal, &QTimer::timeout, &app, [&] {
-        if (!splash.complete()) return;
-        reveal.stop();
-        splash.finish();
-        window.show();
-        const QRect end = window.geometry();
-        QRect start=end; start.setSize(QSize(end.width()-30,end.height()-20));
-        start.moveCenter(end.center());
-        window.setGeometry(start);
-        auto *animation=new QPropertyAnimation(&window,"geometry",&window);
-        animation->setDuration(460);
-        animation->setStartValue(start);
-        animation->setEndValue(end);
-        animation->setEasingCurve(QEasingCurve::OutBack);
-        animation->start(QAbstractAnimation::DeleteWhenStopped);
-    });
-    reveal.start();
-    return app.exec();
+    const int result = app.exec();
+    qInstallMessageHandler(nullptr);
+    logs = nullptr;
+    if (!smoke) QFile::remove(markerPath);
+    return result;
 }

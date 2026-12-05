@@ -35,17 +35,17 @@ jobs:
         include:
           - { name: Windows-x64, runner: windows-2022, qt: '6.8.3', arch: win64_msvc2022_64, container: '' }
           - { name: macOS-arm64, runner: macos-15, qt: '6.8.3', arch: clang_64, container: '' }
-          - { name: Debian12-x64, runner: ubuntu-22.04, qt: '6.4.*', arch: '', container: 'debian:12' }
+          - { name: Debian12-x64, runner: ubuntu-22.04, qt: '', arch: '', container: 'debian:12' }
           - { name: ArchLinux-x64, runner: ubuntu-24.04, qt: '', arch: '', container: 'archlinux:base-devel' }
     container: ${{ matrix.container }}
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Install Debian build tools
         if: matrix.name == 'Debian12-x64'
-        run: apt-get update && apt-get install -y ca-certificates curl git cmake ninja-build g++ qt6-base-dev
+        run: apt-get update && apt-get install -y ca-certificates curl git cmake ninja-build g++ qt6-base-dev ffmpeg
       - name: Install Arch Linux build tools
         if: matrix.name == 'ArchLinux-x64'
-        run: pacman -Syu --noconfirm --needed ca-certificates curl git cmake ninja gcc qt6-base vulkan-headers
+        run: pacman -Syu --noconfirm --needed ca-certificates curl git cmake ninja gcc qt6-base qt6-wayland vulkan-headers ffmpeg
       - uses: actions/checkout@v4
       - name: Set up MSVC environment
         if: runner.os == 'Windows'
@@ -62,7 +62,8 @@ jobs:
         shell: bash
         env:
           CXX: ${{ runner.os == 'Windows' && 'cl' || runner.os == 'macOS' && 'clang++' || 'g++' }}
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DYLIVE_RELEASE_VERSION=${{ inputs.version }}
+          VERSION: ${{ inputs.version }}
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON "-DYLIVE_RELEASE_VERSION=$VERSION"
       - name: Build and test
         shell: bash
         run: |
@@ -84,53 +85,42 @@ jobs:
           Expand-Archive ffmpeg.zip ffmpeg-extract
           $ffmpegBin = Split-Path (Get-ChildItem ffmpeg-extract -Filter ffmpeg.exe -Recurse | Select-Object -First 1).FullName
           Copy-Item "$ffmpegBin/*" stage/libs/ffmpeg/ -Recurse
+          Remove-Item Env:QT_PLUGIN_PATH,Env:QT_QPA_PLATFORM_PLUGIN_PATH -ErrorAction SilentlyContinue
+          $smoke = Start-Process -FilePath (Resolve-Path stage/YLive-cpp.exe) -ArgumentList "--smoke-test" -Wait -PassThru -WindowStyle Hidden
+          if ($smoke.ExitCode -ne 0) { throw "Packaged Windows UI smoke test failed" }
+          & stage/libs/mediamtx/mediamtx.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "Packaged MediaMTX failed to start" }
+          & stage/libs/ffmpeg/ffmpeg.exe -hide_banner -version
+          if ($LASTEXITCODE -ne 0) { throw "Packaged FFmpeg failed to start" }
           Compress-Archive stage/* "YLive-${{ inputs.channel }}-${{ inputs.version }}-${{ matrix.name }}.zip"
       - name: Stage macOS bundle
         if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euxo pipefail
-          mkdir -p stage/YLive.app/Contents/MacOS/libs/mediamtx stage/YLive.app/Contents/MacOS/libs/ffmpeg stage/YLive.app/Contents/Resources/fonts
-          cp build/YLive-cpp.app/Contents/MacOS/YLive-cpp stage/YLive.app/Contents/MacOS/
+          mkdir -p stage
+          ditto build/YLive-cpp.app stage/YLive.app
+          mkdir -p stage/YLive.app/Contents/MacOS/libs/mediamtx stage/YLive.app/Contents/Resources/fonts
           cp -r fonts/. stage/YLive.app/Contents/Resources/fonts/
           base="https://github.com/bluenviron/mediamtx/releases/download/v1.21.4"
           curl -fL "$base/mediamtx_v1.21.4_darwin_arm64.tar.gz" -o /tmp/mtx.tgz
           tar -xzf /tmp/mtx.tgz -C stage/YLive.app/Contents/MacOS/libs/mediamtx
-          brew install ffmpeg
-          cp "$(command -v ffmpeg)" stage/YLive.app/Contents/MacOS/libs/ffmpeg/
-          chmod +x stage/YLive.app/Contents/MacOS/YLive-cpp stage/YLive.app/Contents/MacOS/libs/mediamtx/mediamtx stage/YLive.app/Contents/MacOS/libs/ffmpeg/ffmpeg
-          macdeployqt stage/YLive.app -always-overwrite -executable=stage/YLive.app/Contents/MacOS/libs/ffmpeg/ffmpeg
+          macdeployqt stage/YLive.app -always-overwrite
+          stage/YLive.app/Contents/MacOS/libs/mediamtx/mediamtx --version
+          env -u QT_PLUGIN_PATH -u QT_QPA_PLATFORM_PLUGIN_PATH stage/YLive.app/Contents/MacOS/YLive-cpp --smoke-test
+          printf 'Optional subtitle transcoding: install FFmpeg with brew install ffmpeg.\n' > stage/README.txt
           tar -czf "YLive-${{ inputs.channel }}-${{ inputs.version }}-${{ matrix.name }}.tar.gz" -C stage .
-      - name: Stage Debian and Arch Linux bundles
+      - name: Build and verify Linux release archive
         if: runner.os == 'Linux'
         shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+          PACKAGE: ${{ matrix.name }}
         run: |
-          set -euxo pipefail
-          mkdir -p stage/libs/mediamtx stage/libs/ffmpeg
-          cp build/YLive-cpp stage/
-          cp -r fonts stage/
-          base="https://github.com/bluenviron/mediamtx/releases/download/v1.21.4"
-          curl -fL "$base/mediamtx_v1.21.4_linux_amd64.tar.gz" -o /tmp/mtx.tgz
-          tar -xzf /tmp/mtx.tgz -C stage/libs/mediamtx
-          if [[ "${{ matrix.name }}" == ArchLinux-x64 ]]; then
-            pacman -Syu --noconfirm ffmpeg
-          else
-            apt-get update && apt-get install -y ffmpeg
-          fi
-          cp "$(command -v ffmpeg)" stage/libs/ffmpeg/
-          chmod +x stage/YLive-cpp stage/libs/mediamtx/mediamtx stage/libs/ffmpeg/ffmpeg
-          mkdir -p stage/share/applications stage/share/pixmaps
-          cp resources/y-live-logo.svg stage/share/pixmaps/ylive.svg
-          printf '[Desktop Entry]\nType=Application\nName=Y Live\nExec=YLive-cpp\nIcon=ylive\nCategories=AudioVideo;Network;\n' > stage/ylive.desktop
-          curl -fL https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage -o linuxdeploy
-          curl -fL https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-qt-x86_64.AppImage -o linuxdeploy-plugin-qt
-          chmod +x linuxdeploy linuxdeploy-plugin-qt
-          QMAKE_PATH="$(command -v qmake6 || command -v qmake)"
-          export QMAKE="$QMAKE_PATH"
-          export APPIMAGE_EXTRACT_AND_RUN=1
-          export NO_STRIP=1
-          ./linuxdeploy --appdir stage --executable stage/YLive-cpp --executable stage/libs/ffmpeg/ffmpeg --desktop-file stage/ylive.desktop --icon-file stage/share/pixmaps/ylive.svg --plugin qt
-          tar -czf "YLive-${{ inputs.channel }}-${{ inputs.version }}-${{ matrix.name }}.tar.gz" -C stage .
+          artifact="YLive-$CHANNEL-$VERSION-$PACKAGE.tar.gz"
+          bash packaging/linux-bundle.sh build "$PACKAGE" "$artifact"
+          bash packaging/check-linux-bundle.sh "$artifact" build/package-check
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
@@ -151,5 +141,6 @@ jobs:
           tag_name: ${{ inputs.channel == 'release' && format('v{0}', inputs.version) || format('dev-{0}', inputs.version) }}
           name: ${{ inputs.channel == 'release' && format('Y Live v{0}', inputs.version) || format('Y Live Dev {0}', inputs.version) }}
           prerelease: ${{ inputs.channel == 'dev' }}
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
           files: artifacts/*

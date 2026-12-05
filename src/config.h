@@ -9,7 +9,6 @@ struct Config {
     int fontSize = 32, videoBitrate = 4500;
     QString encoderPreset = "veryfast";
     bool shadowEnabled = true, darkTheme = false, animations = true;
-    bool useBuiltInPlayer = true, advanced = false;
     QString sourcePath() const { return streamName + '/' + streamKey; }
     QString outputPath() const { return sourcePath() + "-sub"; }
     QString validate() const;

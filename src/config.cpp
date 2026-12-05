@@ -52,8 +52,6 @@ void Config::load() {
     encoderPreset = s.value("encoding/preset", encoderPreset).toString();
     darkTheme = s.value("appearance/dark", false).toBool();
     animations = s.value("appearance/animations", true).toBool();
-    advanced = s.value("appearance/advanced", false).toBool();
-    useBuiltInPlayer = s.value("player/embedded", true).toBool();
     frpConfigPath = s.value("frp/config").toString();
 }
 void Config::save() const {
@@ -66,7 +64,6 @@ void Config::save() const {
     s.setValue("subtitle/color", fontColor); s.setValue("subtitle/shadow", shadowEnabled);
     s.setValue("encoding/bitrate", videoBitrate); s.setValue("encoding/preset", encoderPreset);
     s.setValue("appearance/dark", darkTheme); s.setValue("appearance/animations", animations);
-    s.setValue("appearance/advanced", advanced); s.setValue("player/embedded", useBuiltInPlayer);
     s.setValue("frp/config", frpConfigPath);
 }
 QString AppPaths::data() {
@@ -92,7 +89,14 @@ QString AppPaths::executable(const QString &name, const QString &bundleDirectory
 #endif
     const auto bundled = asset(bundleDirectory + '/' + filename);
     if (QFileInfo(bundled).isExecutable()) return QFileInfo(bundled).absoluteFilePath();
-    return QStandardPaths::findExecutable(filename);
+    const QString configured = QStandardPaths::findExecutable(filename);
+    if (!configured.isEmpty()) return configured;
+#ifdef Q_OS_MACOS
+    // Finder launches .apps with a smaller PATH than an interactive shell.
+    return QStandardPaths::findExecutable(filename, {"/opt/homebrew/bin", "/usr/local/bin"});
+#else
+    return {};
+#endif
 }
 QByteArray mediaMtxConfig(const Config &c) {
     return QString(

@@ -13,8 +13,13 @@ ProcessManager::ProcessManager(QObject *parent) : QObject(parent) {
             if (e == QProcess::FailedToStart) emit stopped(kind, -1);
         });
         connect(p, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-                [this, kind](int code, QProcess::ExitStatus) {
-            drain(kind, true); slots_[kind].stopping = false; emit stopped(kind, code);
+                [this, kind](int code, QProcess::ExitStatus status) {
+            drain(kind, true);
+            const bool stopping = slots_[kind].stopping;
+            slots_[kind].stopping = false;
+            emit stopped(kind, code);
+            if (!stopping && status == QProcess::NormalExit && code != 0)
+                emit error(kind, QStringLiteral("进程退出，状态码 %1").arg(code));
         });
     }
 }
